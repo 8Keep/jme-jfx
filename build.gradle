@@ -110,3 +110,36 @@ tasks.register("hudSmoke", JavaExec) {
     timeout = Duration.ofSeconds(45)
     systemProperty "desktopGL", providers.gradleProperty("desktopGL").isPresent()
 }
+
+// Experimental only. Neither Prism internals nor the GLX adapter enter the library jar.
+sourceSets {
+    openjfx {
+        compileClasspath += sourceSets.main.compileClasspath
+    }
+    interop {
+        compileClasspath += sourceSets.openjfx.output + sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.runtimeClasspath
+    }
+}
+tasks.register("prismPatch", Jar) {
+    from sourceSets.openjfx.output
+    archiveClassifier = "prism-patch"
+}
+tasks.register("glxAdapter", Jar) {
+    from sourceSets.interop.output
+    exclude "**/SharedTextureSmoke*.class"
+    archiveClassifier = "glx-adapter"
+}
+tasks.register("sharedTextureSmoke", JavaExec) {
+    group = "verification"
+    description = "Exercise the experimental OpenJFX 25 patch with GLX texture sharing."
+    dependsOn tasks.named("prismPatch")
+    def fx = sourceSets.main.runtimeClasspath.filter { it.name.startsWith("javafx-") }
+    classpath = sourceSets.interop.runtimeClasspath - fx
+    mainClass = "io.tlf.jme.jfx.interop.SharedTextureSmoke"
+    timeout = Duration.ofSeconds(45)
+    jvmArgs "--module-path", fx.asPath, "--add-modules", "javafx.graphics",
+            "--patch-module", "javafx.graphics=" + tasks.named("prismPatch").get().archiveFile.get().asFile,
+            "--add-exports", "javafx.graphics/com.sun.prism.es2=ALL-UNNAMED",
+            "--enable-native-access=ALL-UNNAMED,javafx.graphics", "-Dprism.order=es2", "-Dprism.forceGPU=true"
+}
