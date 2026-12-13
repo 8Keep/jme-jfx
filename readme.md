@@ -48,9 +48,31 @@ uses an offscreen jME application and a JavaFX stage.
   before exiting JavaFX. Detach and dispose any output you own separately.
   The image view retains the last image until replaced or cleared.
 
+## Choosing a transfer path
+
+The two-argument constructor keeps synchronous readback. With LWJGL desktop
+OpenGL 3.2+ or jME 3.10 ANGLE GLES 3, try asynchronous staging explicitly.
+
+```java
+PixelBufferProcessor transfer = new PixelBufferProcessor(
+        image, PixelBufferProcessor.Mode.CONTINUOUS,
+        PixelBufferProcessor.Readback.PREFER_PBO);
+```
+
+Check `isUsingPbo()` on the render thread after initialization. The processor
+falls back to synchronous readback when the renderer lacks the required caps
+or a buffer/fence operation fails. Keep processing the viewport until any
+on-demand read has completed. A stopped render loop cannot poll its fences.
+Remove the processor with the GL context current before destroying it.
+
+The [GPU transfer notes](docs/gpu-transfers.md) cover the memory and latency
+tradeoffs, measured readback times, and an **experimental Linux GLX path**
+that renders jME directly into a JavaFX texture. The latter needs a separate
+OpenJFX 25 module patch. Neither standard viewport mode needs the patch.
+
 ## Transfer costs
 
-The render thread reads RGBA into one reusable direct buffer. If the preceding
+In synchronous mode the render thread reads RGBA into one reusable direct buffer. If the preceding
 frame is pending, the processor skips readback. A JavaFX pre-layout pulse
 listener copies the frame into a second direct buffer backing a WritableImage.
 It flips rows, reorders channels and premultiplies alpha during that pass.
@@ -60,7 +82,7 @@ The processor skips detached views. Remove the processor to suspend a hidden
 view that remains in its scene.
 
 GPU readback is synchronous. Accelerated JavaFX can still upload the image.
-Use `getReadbackCount()` to check capture frequency. The existing
+Use `getReadbackCount()` to check how many frames reached the FX mailbox. The existing
 `ImageFrameTransfer`, Canvas and JavaFX-in-jME transfer paths are separate.
 
 ## Verification
@@ -70,7 +92,11 @@ Use `getReadbackCount()` to check capture frequency. The existing
 ./gradlew viewportSmoke
 ./gradlew viewportSmoke -PdesktopGL
 ./gradlew test viewportSmoke -PjmeVersion=3.9.0-stable
+./gradlew viewportSmoke -Ppbo
+./gradlew hudSmoke
 ./gradlew transferBenchmark
+./gradlew readbackBenchmark
+./gradlew readbackBenchmark -PdesktopGL
 ```
 
 The smoke test and benchmark require a display. On Linux CI use
@@ -91,6 +117,12 @@ and JavaFX 25 gave these CPU times in milliseconds.
 | 3840 × 2160 | 28.12 | 44.96 | 7.86 | 14.29 |
 
 ## JavaFX controls inside jME
+
+Prism repaints now go straight into reusable direct buffers. jME adopts
+the newest completed buffer on update. The bridge performs no further
+full-image CPU copies. JavaFX still copies its embedded pixels, and jME
+still uploads the texture. Static controls require no repeated uploads.
+The HUD test verifies transparent hit testing and premultiplied blending.
 
 The original JavaSaBr and Jayfella integration supports FXML and CSS.
 The following setup uses a local snapshot built with

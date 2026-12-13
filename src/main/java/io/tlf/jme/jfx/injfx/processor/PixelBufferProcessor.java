@@ -57,7 +57,7 @@ public final class PixelBufferProcessor implements SceneProcessor {
         return pbo != null;
     }
 
-    /** Successful CPU readbacks over the lifetime of this processor, including reattachments. */
+    /** Frames published to FX, excluding superseded PBO submissions. Includes reattachments. */
     public long getReadbackCount() {
         return readbackCount;
     }
@@ -164,10 +164,11 @@ public final class PixelBufferProcessor implements SceneProcessor {
 
         private void move(Scene old, Scene next) {
             if (old != null) old.removePreLayoutPulseListener(pulse);
-            attached = next != null;
+            attached = false;
             if (next != null) {
                 next.addPreLayoutPulseListener(pulse);
                 mailbox.request();
+                attached = true;
                 Platform.requestNextPulse();
             }
         }

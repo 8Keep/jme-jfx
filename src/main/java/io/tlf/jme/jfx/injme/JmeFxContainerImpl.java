@@ -41,7 +41,6 @@ import java.util.concurrent.CompletableFuture;
 @SuppressWarnings("WeakerAccess")
 public class JmeFxContainerImpl implements JmeFxContainer, JmeFxContainerInternal {
 
-
     private static final int MIN_RESIZE_INTERVAL = 300;
 
     /**
@@ -83,13 +82,17 @@ public class JmeFxContainerImpl implements JmeFxContainer, JmeFxContainerInterna
 
         @Override
         public void cleanup() {
-            Platform.exit();
+            if (ownsToolkit) Platform.exit();
+            else JfxPlatform.runInFxThread(() -> {
+                if (embeddedWindow != null) embeddedWindow.hide();
+            });
             super.cleanup();
         }
     };
 
     private final CompletableFuture<Format> nativeFormat = new CompletableFuture<>();
     private volatile HudFrames frames;
+    private boolean ownsToolkit;
 
     /**
      * The image node to present javaFX scene.
@@ -439,7 +442,6 @@ public class JmeFxContainerImpl implements JmeFxContainer, JmeFxContainerInterna
 
     private void initFx() {
         Runnable detect = () -> {
-            Platform.setImplicitExit(false);
             switch (Pixels.getNativeFormat()) {
                 case Pixels.Format.BYTE_ARGB -> nativeFormat.complete(Format.ARGB8);
                 case Pixels.Format.BYTE_BGRA_PRE -> nativeFormat.complete(Format.BGRA8);
@@ -448,7 +450,11 @@ public class JmeFxContainerImpl implements JmeFxContainer, JmeFxContainerInterna
             }
         };
         try {
-            Platform.startup(detect);
+            Platform.startup(() -> {
+                Platform.setImplicitExit(false);
+                detect.run();
+            });
+            ownsToolkit = true;
         } catch (IllegalStateException alreadyStarted) {
             JfxPlatform.runInFxThread(detect);
         }

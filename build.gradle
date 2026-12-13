@@ -143,3 +143,13 @@ tasks.register("sharedTextureSmoke", JavaExec) {
             "--add-exports", "javafx.graphics/com.sun.prism.es2=ALL-UNNAMED",
             "--enable-native-access=ALL-UNNAMED,javafx.graphics", "-Dprism.order=es2", "-Dprism.forceGPU=true"
 }
+
+tasks.register("readbackBenchmark", JavaExec) {
+    group = "verification"
+    description = "Measure synchronous vs fenced readback, completions and age (requires a display)."
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "io.tlf.jme.jfx.injfx.processor.ReadbackBenchmark"
+    jvmArgs "--enable-native-access=ALL-UNNAMED"
+    timeout = Duration.ofSeconds(120)
+    systemProperty "desktopGL", providers.gradleProperty("desktopGL").isPresent()
+}

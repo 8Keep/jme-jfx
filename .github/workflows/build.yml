@@ -44,10 +44,13 @@ jobs:
           sudo apt-get install -y libegl1 libegl-mesa0 libgl1-mesa-dri mesa-vulkan-drivers xvfb xauth
 
       - name: Exercise JavaFX viewport on desktop OpenGL
-        run: xvfb-run -a ./gradlew viewportSmoke -PdesktopGL --no-daemon
+        run: xvfb-run -a ./gradlew viewportSmoke hudSmoke sharedTextureSmoke glxAdapter -PdesktopGL --no-daemon
 
       - name: Exercise asynchronous readback
         run: xvfb-run -a ./gradlew viewportSmoke -PdesktopGL -Ppbo --no-daemon
 
+      - name: Exercise ANGLE with Mesa Vulkan
+        run: xvfb-run -a ./gradlew viewportSmoke hudSmoke -Ppbo --no-daemon
+
       - name: Check jME 3.9 compatibility
-        run: xvfb-run -a ./gradlew test viewportSmoke -PjmeVersion=3.9.0-stable --no-daemon
+        run: xvfb-run -a ./gradlew test viewportSmoke hudSmoke -PjmeVersion=3.9.0-stable --no-daemon
