@@ -100,3 +100,13 @@ tasks.register("transferBenchmark", JavaExec) {
     systemProperty "com.jme3.BufferAllocatorImplementation", "com.jme3.util.LWJGLBufferAllocator"
     jvmArgs "--enable-native-access=ALL-UNNAMED"
 }
+
+tasks.register("hudSmoke", JavaExec) {
+    group = "verification"
+    description = "Render a transparent JavaFX HUD into jME and check the final pixels."
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "io.tlf.jme.jfx.injme.HudSmoke"
+    jvmArgs "--enable-native-access=ALL-UNNAMED"
+    timeout = Duration.ofSeconds(45)
+    systemProperty "desktopGL", providers.gradleProperty("desktopGL").isPresent()
+}

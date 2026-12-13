@@ -6,15 +6,14 @@ import com.jme3.app.state.AppState;
 import com.jme3.app.state.AppStateManager;
 import com.jme3.asset.AssetManager;
 import com.jme3.input.InputManager;
+import com.jme3.material.RenderState;
 import com.jme3.scene.Node;
 import com.jme3.scene.Spatial.CullHint;
 import com.jme3.system.JmeContext;
 import com.jme3.texture.Image;
 import com.jme3.texture.Image.Format;
 import com.jme3.texture.Texture2D;
-import com.jme3.texture.image.ColorSpace;
 import com.jme3.ui.Picture;
-import com.jme3.util.BufferUtils;
 import com.sun.glass.ui.Pixels;
 import com.sun.javafx.cursor.CursorFrame;
 import com.sun.javafx.cursor.CursorType;
@@ -27,20 +26,12 @@ import io.tlf.jme.jfx.injme.cursor.CursorDisplayProvider;
 import io.tlf.jme.jfx.injme.cursor.JmeCursorProvider;
 import io.tlf.jme.jfx.injme.input.JmeFXInputListener;
 import io.tlf.jme.jfx.injme.util.JmeWindowUtils;
-import io.tlf.jme.jfx.lock.AsyncReadSyncWriteLock;
-import io.tlf.jme.jfx.lock.FinalAtomicReadWriteLock;
 import io.tlf.jme.jfx.util.JfxPlatform;
 import javafx.application.Platform;
 import javafx.scene.Group;
 import javafx.scene.Scene;
 
-import java.nio.ByteBuffer;
-import java.nio.IntBuffer;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Function;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
 /**
  * The container which interacts with jME and includes javaFX scene.
@@ -50,7 +41,6 @@ import java.util.logging.Logger;
 @SuppressWarnings("WeakerAccess")
 public class JmeFxContainerImpl implements JmeFxContainer, JmeFxContainerInternal {
 
-    private static final Logger LOGGER = Logger.getLogger(JmeFxContainerImpl.class.getName());
 
     private static final int MIN_RESIZE_INTERVAL = 300;
 
@@ -86,43 +76,6 @@ public class JmeFxContainerImpl implements JmeFxContainer, JmeFxContainerInterna
         return container;
     }
 
-    // TODO benchmark
-    private static Void reorder_ARGB82ABGR8(final ByteBuffer data) {
-
-        final int limit = data.limit() - 3;
-
-        byte v;
-
-        for (int i = 0; i < limit; i += 4) {
-            v = data.get(i + 1);
-            data.put(i + 1, data.get(i + 3));
-            data.put(i + 3, v);
-        }
-
-        return null;
-    }
-
-    // TODO benchmark
-    private static Void reorder_BGRA82ABGR8(final ByteBuffer data) {
-
-        final int limit = data.limit() - 3;
-
-        byte v0, v1, v2, v3;
-
-        for (int i = 0; i < limit; i += 4) {
-            v0 = data.get(i);
-            v1 = data.get(i + 1);
-            v2 = data.get(i + 2);
-            v3 = data.get(i + 3);
-            data.put(i, v3);
-            data.put(i + 1, v0);
-            data.put(i + 2, v1);
-            data.put(i + 3, v2);
-        }
-
-        return null;
-    }
-
     /**
      * The state to attach/detach javaFX UI.
      */
@@ -135,17 +88,8 @@ public class JmeFxContainerImpl implements JmeFxContainer, JmeFxContainerInterna
         }
     };
 
-    protected volatile CompletableFuture<Format> nativeFormat = new CompletableFuture<>();
-
-    /**
-     * The count of frames which need to write to JME.
-     */
-    private final AtomicInteger waitCount;
-
-    /**
-     * The lock to control transfer frames from javaFX to JME.
-     */
-    private final AsyncReadSyncWriteLock imageLock;
+    private final CompletableFuture<Format> nativeFormat = new CompletableFuture<>();
+    private volatile HudFrames frames;
 
     /**
      * The image node to present javaFX scene.
@@ -208,36 +152,6 @@ public class JmeFxContainerImpl implements JmeFxContainer, JmeFxContainerInterna
     protected volatile Group rootNode;
 
     /**
-     * The image of jME presentation of javaFX frame.
-     */
-    protected volatile Image jmeImage;
-
-    /**
-     * The data of javaFX frame on the jME side.
-     */
-    protected volatile ByteBuffer jmeData;
-
-    /**
-     * The data buffer of javaFX frame on javaFX side.
-     */
-    protected volatile ByteBuffer fxData;
-
-    /**
-     * The temp data to transfer frames between javaFX and jME.
-     */
-    protected volatile ByteBuffer tempData;
-
-    /**
-     * The int presentation of the {@link #tempData}.
-     */
-    protected volatile IntBuffer tempIntData;
-
-    /**
-     * The function to reorder pixels.
-     */
-    protected volatile Function<ByteBuffer, Void> reorderData;
-
-    /**
      * The time of last resized window.
      */
     protected volatile long lastResized;
@@ -288,8 +202,6 @@ public class JmeFxContainerImpl implements JmeFxContainer, JmeFxContainerInterna
         this.positionY = -1;
         this.positionX = -1;
         this.jmeContext = application.getContext();
-        this.waitCount = new AtomicInteger();
-        this.imageLock = new FinalAtomicReadWriteLock(); //LockFactory.newAtomicARSWLock();
         this.cursorProvider = cursorProvider;
         //Preload all cursors
         for (CursorType type : CursorType.values()) {
@@ -309,6 +221,7 @@ public class JmeFxContainerImpl implements JmeFxContainer, JmeFxContainerInterna
         this.picture.setPosition(0, 0);
         this.texture = new Texture2D(new Image());
         this.picture.setTexture(assetManager, texture, true);
+        this.picture.getMaterial().getAdditionalRenderState().setBlendMode(RenderState.BlendMode.PremultAlpha);
 
         fitSceneToWindowSize();
     }
@@ -355,27 +268,9 @@ public class JmeFxContainerImpl implements JmeFxContainer, JmeFxContainerInterna
         return cursorProvider;
     }
 
-    /**
-     * Gets the lock to control transferring frames.
-     *
-     * @return the lock.
-     */
-    private AsyncReadSyncWriteLock getImageLock() {
-        return imageLock;
-    }
-
     @Override
     public JmeFXInputListener getInputListener() {
         return inputListener;
-    }
-
-    /**
-     * Gets the image of jME presentation of javaFX frame.
-     *
-     * @return the image of jME presentation of javaFX frame.
-     */
-    private Image getJmeImage() {
-        return jmeImage;
     }
 
     /**
@@ -441,15 +336,6 @@ public class JmeFxContainerImpl implements JmeFxContainer, JmeFxContainerInterna
         return 1.0F;
     }
 
-    /**
-     * Gets the function to reorder pixels.
-     *
-     * @return the function to reorder pixels.
-     */
-    private Function<ByteBuffer, Void> getReorderData() {
-        return reorderData;
-    }
-
     @Override
     public Group getRootNode() {
         return rootNode;
@@ -490,60 +376,6 @@ public class JmeFxContainerImpl implements JmeFxContainer, JmeFxContainerInterna
         this.stageInterface = stageInterface;
     }
 
-    /**
-     * Gets the data buffer of javaFX frame on javaFX side.
-     *
-     * @return the data buffer.
-     */
-    private ByteBuffer getFxData() {
-        return fxData;
-    }
-
-    /**
-     * Gets the data of javaFX frame on the jME side.
-     *
-     * @return the data of javaFX frame on the jME side.
-     */
-    private ByteBuffer getJmeData() {
-        return jmeData;
-    }
-
-    /**
-     * Gets the temp data to transfer frames between javaFX and jME.
-     *
-     * @return the temp data to transfer frames between javaFX and jME.
-     */
-    private ByteBuffer getTempData() {
-        return tempData;
-    }
-
-    /**
-     * Gets the int presentation of the tempData.
-     *
-     * @return the int presentation of the tempData.
-     */
-    private IntBuffer getTempIntData() {
-        return tempIntData;
-    }
-
-    /**
-     * Gets the texture to present javaFX scene.
-     *
-     * @return the texture to present javaFX scene.
-     */
-    private Texture2D getTexture() {
-        return texture;
-    }
-
-    /**
-     * Gets the the count of waited frames.
-     *
-     * @return the count of waited frames.
-     */
-    private AtomicInteger getWaitCount() {
-        return waitCount;
-    }
-
     @Override
     public void grabFocus() {
 
@@ -565,66 +397,29 @@ public class JmeFxContainerImpl implements JmeFxContainer, JmeFxContainerInterna
         final int winWidth = JmeWindowUtils.getWidth(jmeContext);
         final int winHeight = JmeWindowUtils.getHeight(jmeContext);
 
-        final AsyncReadSyncWriteLock lock = getImageLock();
-        lock.syncLock();
-        try {
+        int width = Math.max(winWidth, 64);
+        int height = Math.max(winHeight, 64);
+        HudFrames old = frames;
+        if (old != null && width == old.image.getWidth() && height == old.image.getHeight()) return;
 
-            final int textureWidth = Math.max(winWidth, 64);
-            final int textureHeight = Math.max(winHeight, 64);
+        HudFrames next = new HudFrames(nativeFormat.join(), width, height);
+        picture.setWidth(width);
+        picture.setHeight(height);
+        texture.setImage(next.image);
+        frames = next;
+        if (old != null) old.image.dispose();
 
-            final Picture picture = getPicture();
-
-            picture.setWidth(textureWidth);
-            picture.setHeight(textureHeight);
-
-            final ByteBuffer fxData = getFxData();
-            if (fxData != null) {
-                BufferUtils.destroyDirectBuffer(fxData);
+        setSceneHeight(height);
+        setSceneWidth(width);
+        JfxPlatform.runInFxThread(() -> {
+            if (frames != next) return;
+            EmbeddedStageInterface stage = getStageInterface();
+            EmbeddedSceneInterface scene = getSceneInterface();
+            if (stage != null && scene != null) {
+                stage.setSize(width, height);
+                scene.setSize(width, height);
             }
-
-            final ByteBuffer tempData = getTempData();
-            if (tempData != null) {
-                BufferUtils.destroyDirectBuffer(tempData);
-            }
-
-            final ByteBuffer jmeData = getJmeData();
-            if (jmeData != null) {
-                BufferUtils.destroyDirectBuffer(jmeData);
-            }
-
-            final Image jmeImage = getJmeImage();
-            if (jmeImage != null) {
-                jmeImage.dispose();
-            }
-
-            this.fxData = BufferUtils.createByteBuffer(textureWidth * textureHeight * 4);
-            this.tempData = BufferUtils.createByteBuffer(textureWidth * textureHeight * 4);
-            this.tempIntData = getTempData().asIntBuffer();
-            this.jmeData = BufferUtils.createByteBuffer(textureWidth * textureHeight * 4);
-            this.jmeImage = new Image(nativeFormat.get(), textureWidth, textureHeight, getJmeData(), ColorSpace.sRGB);
-
-            final Texture2D texture = getTexture();
-            texture.setImage(getJmeImage());
-
-            setSceneHeight(textureHeight);
-            setSceneWidth(textureWidth);
-
-            final EmbeddedStageInterface stageInterface = getStageInterface();
-            final EmbeddedSceneInterface sceneInterface = getSceneInterface();
-
-            if (stageInterface != null && sceneInterface != null) {
-                JfxPlatform.runInFxThread(() -> {
-                    stageInterface.setSize(textureWidth, textureHeight);
-                    sceneInterface.setSize(textureWidth, textureHeight);
-                    hostInterface.repaint();
-                });
-            }
-
-        } catch (final Exception e) {
-            LOGGER.log(Level.WARNING, null, e);
-        } finally {
-            lock.syncUnlock();
-        }
+        });
 
         setLastResized(time);
     }
@@ -643,53 +438,26 @@ public class JmeFxContainerImpl implements JmeFxContainer, JmeFxContainerInterna
     }
 
     private void initFx() {
-        Platform.startup(() -> {
+        Runnable detect = () -> {
+            Platform.setImplicitExit(false);
             switch (Pixels.getNativeFormat()) {
-                case Pixels.Format.BYTE_ARGB:
-                    try {
-                        nativeFormat.complete(Format.ARGB8);
-                        reorderData = null;
-                    } catch (final Exception exc1) {
-                        nativeFormat.complete(Format.ABGR8);
-                        reorderData = JmeFxContainerImpl::reorder_ARGB82ABGR8;
-                    }
-                    break;
-                case Pixels.Format.BYTE_BGRA_PRE:
-                    try {
-                        nativeFormat.complete(Format.BGRA8);
-                        reorderData = null;
-                    } catch (final Exception exc2) {
-                        nativeFormat.complete(Format.ABGR8);
-                        reorderData = JmeFxContainerImpl::reorder_BGRA82ABGR8;
-                    }
-                    break;
-                default:
-                    throw new IllegalArgumentException("Not supported javaFX pixel format " + Pixels.getNativeFormat());
+                case Pixels.Format.BYTE_ARGB -> nativeFormat.complete(Format.ARGB8);
+                case Pixels.Format.BYTE_BGRA_PRE -> nativeFormat.complete(Format.BGRA8);
+                default -> nativeFormat.completeExceptionally(
+                        new IllegalArgumentException("Unsupported JavaFX pixel format"));
             }
-        });
-        Platform.setImplicitExit(false);
+        };
+        try {
+            Platform.startup(detect);
+        } catch (IllegalStateException alreadyStarted) {
+            JfxPlatform.runInFxThread(detect);
+        }
     }
 
     @Override
     public boolean isCovered(final int x, final int y) {
-
-        final Image jmeImage = getJmeImage();
-        final int sceneWidth = getSceneWidth();
-
-        if (jmeImage == null || x < 0 || x >= sceneWidth) {
-            return false;
-        } else if (y < 0 || y >= getSceneHeight()) {
-            return false;
-        }
-
-        final ByteBuffer data = jmeImage.getData(0);
-        data.limit(data.capacity());
-
-        final int alpha = data.get(3 + 4 * (y * sceneWidth + x));
-
-        data.limit(0);
-
-        return alpha != 0;
+        HudFrames current = frames;
+        return current != null && current.covered(x, y);
     }
 
     @Override
@@ -713,7 +481,8 @@ public class JmeFxContainerImpl implements JmeFxContainer, JmeFxContainerInterna
 
     @Override
     public boolean isNeedWriteToJme() {
-        return waitCount.get() > 0;
+        HudFrames current = frames;
+        return current != null && current.pending();
     }
 
     /**
@@ -743,50 +512,9 @@ public class JmeFxContainerImpl implements JmeFxContainer, JmeFxContainerInterna
 
     @Override
     public void requestRedraw() {
-
-        final EmbeddedSceneInterface sceneInterface = getSceneInterface();
-        if (sceneInterface == null) return;
-
-        // final ByteBuffer tempData = notNull(getTempData());
-        final ByteBuffer tempData = getTempData();
-        tempData.clear();
-
-        final int sceneWidth = getSceneWidth();
-        final int sceneHeight = getSceneHeight();
-
-        // if (!sceneInterface.getPixels(notNull(getTempIntData()), sceneWidth, sceneHeight)) {
-        if (!sceneInterface.getPixels(getTempIntData(), sceneWidth, sceneHeight)) {
-            return;
-        }
-
-        tempData.flip();
-        tempData.limit(sceneWidth * sceneHeight * 4);
-
-        final AsyncReadSyncWriteLock imageLock = getImageLock();
-        imageLock.syncLock();
-        try {
-
-            // final ByteBuffer fxData = notNull(getFxData());
-            final ByteBuffer fxData = getFxData();
-            fxData.clear();
-            fxData.put(tempData);
-            fxData.flip();
-
-            final Function<ByteBuffer, Void> reorderData = getReorderData();
-
-            if (reorderData != null) {
-                reorderData.apply(fxData);
-                fxData.position(0);
-            }
-
-        } catch (final Exception exc) {
-            LOGGER.log(Level.WARNING, null, exc);
-        } finally {
-            imageLock.syncUnlock();
-        }
-
-        final AtomicInteger waitCount = getWaitCount();
-        waitCount.incrementAndGet();
+        HudFrames current = frames;
+        EmbeddedSceneInterface peer = getSceneInterface();
+        if (current != null && peer != null) current.capture(peer);
     }
 
     @Override
@@ -839,32 +567,8 @@ public class JmeFxContainerImpl implements JmeFxContainer, JmeFxContainerInterna
 
     @Override
     public Void writeToJme() {
-
-        final AtomicInteger waitCount = getWaitCount();
-        final int currentCount = waitCount.get();
-
-        // final ByteBuffer jmeData = notNull(getJmeData());
-        final ByteBuffer jmeData = getJmeData();
-        jmeData.clear();
-
-        final AsyncReadSyncWriteLock imageLock = getImageLock();
-        imageLock.syncLock();
-        try {
-            // jmeData.put(notNull(getFxData()));
-            jmeData.put(getFxData());
-        } finally {
-            imageLock.syncUnlock();
-        }
-
-        jmeData.flip();
-
-        // final Image jmeImage = notNull(getJmeImage());
-        final Image jmeImage = getJmeImage();
-        jmeImage.setUpdateNeeded();
-
-        // waitCount.subAndGet(currentCount);
-        waitCount.set(waitCount.get() - currentCount);
-
+        HudFrames current = frames;
+        if (current != null) current.present();
         return null;
     }
 
