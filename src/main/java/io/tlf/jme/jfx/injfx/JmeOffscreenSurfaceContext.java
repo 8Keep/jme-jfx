@@ -2,7 +2,6 @@ package io.tlf.jme.jfx.injfx;
 
 import com.jme3.input.JoyInput;
 import com.jme3.input.TouchInput;
-import com.jme3.opencl.Context;
 import com.jme3.renderer.Renderer;
 import com.jme3.system.*;
 import io.tlf.jme.jfx.injfx.input.JfxKeyInput;
@@ -13,7 +12,7 @@ import io.tlf.jme.jfx.injfx.input.JfxMouseInput;
  *
  * @author empirephoenix
  */
-public class JmeOffscreenSurfaceContext implements JmeContext {
+public class JmeOffscreenSurfaceContext implements WindowBackend {
 
     /**
      * The settings.
@@ -150,11 +149,6 @@ public class JmeOffscreenSurfaceContext implements JmeContext {
     @Override
     public Renderer getRenderer() {
         return getBackgroundContext().getRenderer();
-    }
-
-    @Override
-    public Context getOpenCLContext() {
-        return null;
     }
 
     @Override

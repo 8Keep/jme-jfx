@@ -1,0 +1,126 @@
+package io.tlf.jme.jfx.injfx.processor;
+
+import com.jme3.app.SimpleApplication;
+import com.jme3.app.state.AppState;
+import com.jme3.math.ColorRGBA;
+import com.jme3.system.AppSettings;
+import com.jme3.system.JmeContext;
+import com.jme3.texture.FrameBuffer;
+import com.jme3.texture.Image;
+import javafx.application.Platform;
+import javafx.scene.Group;
+import javafx.scene.Scene;
+import javafx.scene.image.ImageView;
+import javafx.stage.Stage;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+
+/** End-to-end rendering check, run in its own JVM so FX can shut down. */
+public final class ViewportSmoke extends SimpleApplication {
+    private final CompletableFuture<Void> finished = new CompletableFuture<>();
+    private PixelBufferProcessor transfer;
+    private FrameBuffer output;
+    private int idleFrames;
+    private int phase;
+
+    private ViewportSmoke() {
+        super(new AppState[0]);
+    }
+
+    public static void main(String[] args) throws Exception {
+        ViewportSmoke app = new ViewportSmoke();
+        AppSettings settings = new AppSettings(true);
+        if (Boolean.getBoolean("desktopGL")) settings.setRenderer(AppSettings.LWJGL_OPENGL32);
+        settings.setAudioRenderer(null);
+        settings.setUseInput(false);
+        settings.setResolution(160, 90);
+        settings.setFrameRate(60);
+        app.setSettings(settings);
+        app.setShowSettings(false);
+        app.setPauseOnLostFocus(false);
+        Platform.startup(app::startFx);
+        try {
+            app.finished.get(20, TimeUnit.SECONDS);
+        } finally {
+            if (app.getContext() != null) app.stop(true);
+            Platform.exit();
+        }
+    }
+
+    private void startFx() {
+        ImageView image = new ImageView();
+        transfer = new PixelBufferProcessor(image, PixelBufferProcessor.Mode.ON_DEMAND);
+        Stage stage = new Stage();
+        Scene scene = new Scene(new Group(image), 160, 90);
+        stage.setScene(scene);
+        stage.show();
+        scene.addPostLayoutPulseListener(() -> {
+            var frame = image.getImage();
+            if (frame == null || finished.isDone()) return;
+            int argb = frame.getPixelReader().getArgb(0, 0);
+            if (phase == 0 && frame.getWidth() == 160 && argb == 0xffff0000) {
+                phase++;
+                enqueue(() -> {
+                    viewPort.setBackgroundColor(ColorRGBA.Blue);
+                    idleFrames = 10;
+                });
+            } else if (phase == 1 && frame.getWidth() == 160 && argb == 0xff0000ff) {
+                phase++;
+                enqueue(() -> {
+                    FrameBuffer old = output;
+                    resizeOutput(80, 45);
+                    old.dispose();
+                });
+            } else if (phase == 2 && frame.getWidth() == 80 && frame.getHeight() == 45 && argb == 0xff0000ff) {
+                phase++;
+                enqueue(() -> {
+                    viewPort.removeProcessor(transfer);
+                    viewPort.setBackgroundColor(ColorRGBA.Green);
+                    viewPort.addProcessor(transfer);
+                });
+            } else if (phase == 3 && frame.getWidth() == 80 && argb == 0xff00ff00) {
+                System.out.println("Viewport passed: red, idle, blue, resized blue, reattached green");
+                finished.complete(null);
+            }
+        });
+        start(JmeContext.Type.OffscreenSurface);
+    }
+
+    @Override
+    public void simpleInitApp() {
+        resizeOutput(160, 90);
+        viewPort.setBackgroundColor(ColorRGBA.Red);
+        viewPort.addProcessor(transfer);
+    }
+
+    @Override
+    public void simpleUpdate(float tpf) {
+        if (idleFrames > 0 && --idleFrames == 0) {
+            if (transfer.getReadbackCount() != 1) {
+                finished.completeExceptionally(new AssertionError("Unexpected idle readback"));
+            }
+            transfer.requestFrame();
+        }
+    }
+
+    private void resizeOutput(int width, int height) {
+        output = new FrameBuffer(width, height, 1);
+        output.addColorTarget(FrameBuffer.FrameBufferTarget.newTarget(Image.Format.RGBA8));
+        viewPort.setOutputFrameBuffer(output);
+        cam.resize(width, height, true);
+    }
+
+    @Override
+    public void destroy() {
+        if (viewPort != null) viewPort.removeProcessor(transfer);
+        if (output != null) output.dispose();
+        super.destroy();
+    }
+
+    @Override
+    public void handleError(String message, Throwable error) {
+        error.printStackTrace();
+        finished.completeExceptionally(new IllegalStateException(message, error));
+    }
+}

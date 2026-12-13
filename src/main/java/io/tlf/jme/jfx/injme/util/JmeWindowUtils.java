@@ -4,7 +4,7 @@ import com.jme3.app.Application;
 import com.jme3.system.AppSettings;
 import com.jme3.system.JmeContext;
 import com.jme3.system.lwjgl.LwjglWindow;
-import org.lwjgl.glfw.GLFW;
+import io.tlf.jme.jfx.injfx.WindowBackend;
 
 import java.nio.IntBuffer;
 
@@ -24,33 +24,11 @@ public class JmeWindowUtils {
     private static final ThreadLocal<IntBuffer> LOCAL_SECOND_INT_BUFFER = withInitial(() -> createIntBuffer(1));
 
     public static int getX(JmeContext context) {
-
-        final LwjglWindow lwjglContext = (LwjglWindow) context;
-        final long windowHandle = lwjglContext.getWindowHandle();
-
-        final IntBuffer x = LOCAL_FIRST_INT_BUFFER.get();
-        final IntBuffer y = LOCAL_SECOND_INT_BUFFER.get();
-        x.clear();
-        y.clear();
-
-        GLFW.glfwGetWindowPos(windowHandle, x, y);
-
-        return x.get(0);
+        return context.getWindowXPosition();
     }
 
-    public static int getY(final JmeContext context) {
-
-        final LwjglWindow lwjglContext = (LwjglWindow) context;
-        final long windowHandle = lwjglContext.getWindowHandle();
-
-        final IntBuffer x = LOCAL_FIRST_INT_BUFFER.get();
-        final IntBuffer y = LOCAL_SECOND_INT_BUFFER.get();
-        x.clear();
-        y.clear();
-
-        GLFW.glfwGetWindowPos(windowHandle, x, y);
-
-        return y.get(0);
+    public static int getY(JmeContext context) {
+        return context.getWindowYPosition();
     }
 
     public static int getWidth(final JmeContext context) {
@@ -63,7 +41,7 @@ public class JmeWindowUtils {
         width.clear();
         height.clear();
 
-        GLFW.glfwGetWindowSize(windowHandle, width, height);
+        WindowBackend.size(windowHandle, width, height);
 
         return width.get(0);
     }
@@ -78,7 +56,7 @@ public class JmeWindowUtils {
         width.clear();
         height.clear();
 
-        GLFW.glfwGetWindowSize(windowHandle, width, height);
+        WindowBackend.size(windowHandle, width, height);
 
         return height.get(0);
     }
@@ -90,6 +68,6 @@ public class JmeWindowUtils {
 
     public static void requestFocus(final Application application) {
         final LwjglWindow lwjglContext = (LwjglWindow) application.getContext();
-        GLFW.glfwShowWindow(lwjglContext.getWindowHandle());
+        WindowBackend.show(lwjglContext.getWindowHandle());
     }
 }

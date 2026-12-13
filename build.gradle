@@ -23,8 +23,11 @@ repositories {
 }
 
 project.ext {
-    jmeVer = "3.9.0-stable"
+    jmeVer = providers.gradleProperty("jmeVersion").getOrElse("3.10.0-stable")
 }
+
+// jME 3.10 replaced GLFW with SDL and removed JmeContext.getOpenCLContext().
+sourceSets.main.java.srcDir(jmeVer.startsWith("3.9.") ? "src/jme39/java" : "src/jme310/java")
 
 dependencies {
     implementation "org.jmonkeyengine:jme3-core:$jmeVer"
@@ -71,4 +74,23 @@ publishing {
             }
         }
     }
+}
+
+tasks.register("viewportSmoke", JavaExec) {
+    group = "verification"
+    description = "Render an offscreen jME viewport into a live JavaFX stage (requires a display)."
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "io.tlf.jme.jfx.injfx.processor.ViewportSmoke"
+    jvmArgs "--enable-native-access=ALL-UNNAMED"
+    timeout = Duration.ofSeconds(60)
+    systemProperty "desktopGL", providers.gradleProperty("desktopGL").isPresent()
+}
+
+tasks.register("transferBenchmark", JavaExec) {
+    group = "verification"
+    description = "Compare CPU frame transfers in JavaFX (requires a display)."
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "io.tlf.jme.jfx.injfx.processor.TransferBenchmark"
+    systemProperty "com.jme3.BufferAllocatorImplementation", "com.jme3.util.LWJGLBufferAllocator"
+    jvmArgs "--enable-native-access=ALL-UNNAMED"
 }

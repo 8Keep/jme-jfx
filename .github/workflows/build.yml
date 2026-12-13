@@ -37,3 +37,9 @@ jobs:
 
       - name: Build
         run: ./gradlew build publishToMavenLocal --warning-mode all --no-daemon
+
+      - name: Exercise JavaFX viewport on desktop OpenGL
+        run: xvfb-run -a ./gradlew viewportSmoke -PdesktopGL --no-daemon
+
+      - name: Check jME 3.9 compatibility
+        run: xvfb-run -a ./gradlew test viewportSmoke -PjmeVersion=3.9.0-stable --no-daemon

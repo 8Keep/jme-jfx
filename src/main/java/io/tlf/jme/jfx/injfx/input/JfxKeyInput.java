@@ -2,8 +2,8 @@ package io.tlf.jme.jfx.injfx.input;
 
 import com.jme3.input.KeyInput;
 import com.jme3.input.event.KeyInputEvent;
-import com.jme3.input.lwjgl.GlfwKeyMap;
 import io.tlf.jme.jfx.injfx.JmeOffscreenSurfaceContext;
+import io.tlf.jme.jfx.injfx.WindowBackend;
 import javafx.event.EventHandler;
 import javafx.scene.Node;
 import javafx.scene.image.ImageView;
@@ -13,8 +13,6 @@ import javafx.scene.input.KeyEvent;
 import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.Map;
-
-import static org.lwjgl.glfw.GLFW.glfwGetKeyName;
 
 /**
  * The implementation of the {@link KeyInput} for using in the {@link ImageView}.
@@ -200,7 +198,6 @@ public class JfxKeyInput extends JfxInput implements KeyInput {
 
     @Override
     public String getKeyName(int key) {
-        int glfwKey = GlfwKeyMap.fromJmeKeyCode(key);
-        return glfwGetKeyName(glfwKey, 0);
+        return WindowBackend.keyName(key);
     }
 }

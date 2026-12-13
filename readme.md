@@ -1,45 +1,120 @@
 # jme-jfx
 
-**Requires**:
-* Java 11
-* JavaFX 12+ (compatible up to 16)
-* jMonkeyEngine 3.4.0
+Display a jMonkeyEngine viewport in JavaFX, or use JavaFX controls in a game.
+Build this branch with JDK 25. Gradle selects JavaFX 25 and jME 3.10.0-stable
+by default. Use `-PjmeVersion=3.9.0-stable` for the GLFW build. Each build
+targets one engine version because jME 3.10 switched to SDL and removed OpenCL.
 
-A JavaFX implementation for JmonkeyEngine that allows you to use a regular JavaFX GUI in your games.
+## A jME viewport inside JavaFX
 
-**Introduction**
--  
-This implementation is based on the JavaSaBr and Jayfella implementation of JME-JFX with the dependency to RLib and sl4j removed
-and any 3D scene code removed, leaving only the 2D GuiNode implementation.
-Additionally, no external repository URLs are required. Simply add the dependency to your project and start using it.
+Create the image view on the JavaFX thread and add it to a scene in a showing
+stage. Keep the processor so the application can request frames and detach it.
 
-Why no 3D scene implementation? In practice, it makes sense to use JavaFX as a 2D GUI, and for the 3D scene I recommend
-Lemur.
+```java
+import io.tlf.jme.jfx.injfx.processor.PixelBufferProcessor;
+import javafx.scene.image.ImageView;
 
-This implementation fully supports FXML and CSS, which means you can use the Gluon SceneBuilder application
-to create a fully-fledged themed scene with JavaFx Controllers. The JavaFX process of creating objects is unchanged
-and follows the regular JavaFX workflow.
+ImageView image = new ImageView();
+PixelBufferProcessor transfer = new PixelBufferProcessor(
+        image, PixelBufferProcessor.Mode.CONTINUOUS);
+```
 
-**Add the library to your project**
--
+On the jME render thread, use a dedicated viewport with a matching camera.
+If it already has a resolved output, reuse that framebuffer. Otherwise set
+one up before attaching the processor.
+
+```java
+FrameBuffer output = new FrameBuffer(width, height, 1);
+output.addColorTarget(FrameBuffer.FrameBufferTarget.newTarget(Image.Format.RGBA8));
+output.setDepthTarget(FrameBuffer.FrameBufferTarget.newTarget(Image.Format.Depth));
+viewPort.getCamera().resize(width, height, true);
+viewPort.setOutputFrameBuffer(output);
+viewPort.addProcessor(transfer);
+```
+
+Install the processor last. Use a full-frame, single-sample target whose bytes
+are display-ready straight-alpha RGBA. Resolve MSAA first. Only the specified
+viewport is captured. Separate GUI viewports and input forwarding are outside
+this processor. The [runnable example](src/test/java/io/tlf/jme/jfx/injfx/processor/ViewportSmoke.java)
+uses an offscreen jME application and a JavaFX stage.
+
+- For static scenes choose `Mode.ON_DEMAND`. Call `transfer.requestFrame()`
+  after changing the scene on the render thread. The initial frame and size
+  changes refresh automatically. Requests coalesce. This saves readbacks
+  while the jME update and render loops continue.
+- Resize by replacing the viewport output and resizing its camera in physical
+  pixels on the jME thread. The next available frame sets the FX image size.
+- On shutdown, call `viewPort.removeProcessor(transfer)` on the jME thread
+  before exiting JavaFX. Detach and dispose any output you own separately.
+  The image view retains the last image until replaced or cleared.
+
+## Transfer costs
+
+The render thread reads RGBA into one reusable direct buffer. If the preceding
+frame is pending, the processor skips readback. A JavaFX pre-layout pulse
+listener copies the frame into a second direct buffer backing a WritableImage.
+It flips rows, reorders channels and premultiplies alpha during that pass.
+The two buffers use about 63 MiB at 4K, excluding renderer resources. A slow
+pulse can display an older pending frame. There is no queue of later frames.
+The processor skips detached views. Remove the processor to suspend a hidden
+view that remains in its scene.
+
+GPU readback is synchronous. Accelerated JavaFX can still upload the image.
+Use `getReadbackCount()` to check capture frequency. The existing
+`ImageFrameTransfer`, Canvas and JavaFX-in-jME transfer paths are separate.
+
+## Verification
+
+```sh
+./gradlew build
+./gradlew viewportSmoke
+./gradlew viewportSmoke -PdesktopGL
+./gradlew test viewportSmoke -PjmeVersion=3.9.0-stable
+./gradlew transferBenchmark
+```
+
+The smoke test and benchmark require a display. On Linux CI use
+`xvfb-run -a` before the command. ANGLE also needs a working Vulkan driver
+on Linux. The smoke test checks the image pixels, idle readback count,
+resizing and reattachment. It does not measure presentation latency.
+
+The benchmark uses opaque, prefilled buffers on the FX thread, a null
+renderer and 30 warmup iterations. It alternates the order of the two paths
+for 100 timed samples. The baseline uses the existing ImageFrameTransfer in
+ALWAYS mode. The new path includes row inversion. Times exclude GPU work,
+scheduling, scene composition and display. One Linux cloud run on JDK 25
+and JavaFX 25 gave these CPU times in milliseconds.
+
+| Size | Existing median | Existing p95 | PixelBuffer median | PixelBuffer p95 |
+|---|---:|---:|---:|---:|
+| 1920 × 1080 | 7.38 | 10.41 | 1.09 | 2.58 |
+| 3840 × 2160 | 28.12 | 44.96 | 7.86 | 14.29 |
+
+## JavaFX controls inside jME
+
+The original JavaSaBr and Jayfella integration supports FXML and CSS.
+The following setup uses a local snapshot built with
+`./gradlew publishToMavenLocal`. Include `mavenLocal()` and `mavenCentral()`
+in your application's repositories. Keep the jME version aligned with the
+one used to build the snapshot.
 
 **Gradle**
 ``` groovy
 
 // add the openjfx plugin so you can use javafx
 plugins {
-    id 'org.openjfx.javafxplugin' version '0.0.7'
+    id 'org.openjfx.javafxplugin' version '0.1.0'
 }
 
 // choose the javafx modules you want to import.
-javafx { 
-    version = "16"
+javafx {
+    version = "25"
     modules = [ 'javafx.controls', 'javafx.fxml' ]
 }
 
 // import the jme-jfx dependency
 dependencies {
-    implementation 'io.tlf.jme:jme-jfx:1.2.1'
+    implementation 'io.tlf.jme:jme-jfx:2.0.0-SNAPSHOT'
 }
 ```
 
