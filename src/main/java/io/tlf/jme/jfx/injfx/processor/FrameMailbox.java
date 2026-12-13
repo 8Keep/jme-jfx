@@ -36,6 +36,11 @@ final class FrameMailbox {
             width = w;
             height = h;
         }
+        return destination();
+    }
+
+    // The PBO path reserves on submission and writes only after its fence signals.
+    ByteBuffer destination() {
         return pixels.clear();
     }
 

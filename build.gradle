@@ -33,6 +33,11 @@ dependencies {
     implementation "org.jmonkeyengine:jme3-core:$jmeVer"
     implementation "org.jmonkeyengine:jme3-lwjgl3:$jmeVer"
 
+    if (jmeVer.startsWith("3.9.")) {
+        // Only the 3.10 ANGLE backend executes GLES calls.
+        compileOnly("org.lwjgl:lwjgl-opengles:3.4.3") { transitive = false }
+    }
+
     testImplementation 'org.junit.jupiter:junit-jupiter:6.0.1'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
@@ -83,6 +88,7 @@ tasks.register("viewportSmoke", JavaExec) {
     mainClass = "io.tlf.jme.jfx.injfx.processor.ViewportSmoke"
     jvmArgs "--enable-native-access=ALL-UNNAMED"
     timeout = Duration.ofSeconds(60)
+    systemProperty "pbo", providers.gradleProperty("pbo").isPresent()
     systemProperty "desktopGL", providers.gradleProperty("desktopGL").isPresent()
 }
 

@@ -32,6 +32,10 @@ import java.util.Objects;
 public final class PixelBufferProcessor implements SceneProcessor {
     public enum Mode { CONTINUOUS, ON_DEMAND }
 
+    public enum Readback { SYNCHRONOUS, PREFER_PBO }
+
+    private final Readback readback;
+    private PboReadback pbo;
     private final ImageView view;
     private final Mode mode;
     private Renderer renderer;
@@ -39,8 +43,18 @@ public final class PixelBufferProcessor implements SceneProcessor {
     private volatile long readbackCount;
 
     public PixelBufferProcessor(ImageView view, Mode mode) {
+        this(view, mode, Readback.SYNCHRONOUS);
+    }
+
+    public PixelBufferProcessor(ImageView view, Mode mode, Readback readback) {
+        this.readback = Objects.requireNonNull(readback);
         this.view = Objects.requireNonNull(view);
         this.mode = Objects.requireNonNull(mode);
+    }
+
+    /** Inspect on the render thread after initialization. */
+    public boolean isUsingPbo() {
+        return pbo != null;
     }
 
     /** Successful CPU readbacks over the lifetime of this processor, including reattachments. */
@@ -58,6 +72,7 @@ public final class PixelBufferProcessor implements SceneProcessor {
     public void initialize(RenderManager manager, ViewPort viewport) {
         if (isInitialized()) throw new IllegalStateException("Already attached");
         renderer = manager.getRenderer();
+        if (readback == Readback.PREFER_PBO) pbo = PboReadback.create(renderer);
         Session next = new Session();
         session = next;
         Platform.runLater(next::attach);
@@ -76,6 +91,19 @@ public final class PixelBufferProcessor implements SceneProcessor {
             throw new IllegalArgumentException("Expected a resolved offscreen color framebuffer");
         }
         FrameMailbox mailbox = current.mailbox;
+        if (mailbox.ready()) return;
+        if (pbo != null) {
+            try {
+                if (pbo.pump(renderer, out, mailbox)) publish(mailbox);
+                return;
+            } catch (PboReadback.Failure failure) {
+                System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,
+                        "Switching to synchronous readback", failure);
+                pbo.close();
+                pbo = null;
+                mailbox.request();
+            }
+        }
         ByteBuffer target = mailbox.begin(out.getWidth(), out.getHeight());
         if (target == null) return;
         try {
@@ -84,6 +112,10 @@ public final class PixelBufferProcessor implements SceneProcessor {
             mailbox.request();
             throw failure;
         }
+        publish(mailbox);
+    }
+
+    private void publish(FrameMailbox mailbox) {
         readbackCount++;
         mailbox.publish();
         Platform.requestNextPulse();
@@ -93,6 +125,10 @@ public final class PixelBufferProcessor implements SceneProcessor {
     public void cleanup() {
         Session old = session;
         session = null;
+        if (pbo != null) {
+            pbo.close();
+            pbo = null;
+        }
         renderer = null;
         if (old != null) Platform.runLater(old::detach);
     }
