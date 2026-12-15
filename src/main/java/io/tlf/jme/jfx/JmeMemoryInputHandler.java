@@ -3,9 +3,9 @@ package io.tlf.jme.jfx;
 import com.jme3.input.RawInputListener;
 import com.jme3.input.event.*;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.logging.Logger;
 
 /**
  * This {@link RawInputListener} will be executed after the
@@ -15,8 +15,6 @@ import java.util.logging.Logger;
  * @author Klaus Pichler
  */
 public class JmeMemoryInputHandler implements RawInputListener {
-
-    private static final Logger LOGGER = Logger.getLogger(JmeMemoryInputHandler.class.getName());
 
     private final Map<Integer, KeyInputEvent> jmeKeyInputEvents = new HashMap<>();
     private final Map<Integer, MouseButtonEvent> jmeMouseButtonEvents = new HashMap<>();
@@ -91,12 +89,14 @@ public class JmeMemoryInputHandler implements RawInputListener {
 
     }
 
+    /** Live read-only view of keys pressed in jME. */
     public Map<Integer, KeyInputEvent> getJmeKeyInputEvents() {
-        return jmeKeyInputEvents;
+        return Collections.unmodifiableMap(jmeKeyInputEvents);
     }
 
+    /** Live read-only view of buttons pressed in jME. */
     public Map<Integer, MouseButtonEvent> getJmeMouseButtonEvents() {
-        return jmeMouseButtonEvents;
+        return Collections.unmodifiableMap(jmeMouseButtonEvents);
     }
 
 }

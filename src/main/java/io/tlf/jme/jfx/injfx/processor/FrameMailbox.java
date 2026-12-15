@@ -15,12 +15,36 @@ final class FrameMailbox {
     private final AtomicBoolean requested = new AtomicBoolean(true);
     private volatile boolean ready;
     private ByteBuffer pixels;
-    private int width;
-    private int height;
-    private int bytes;
-    private long interval;
-    private long deadline;
-    private boolean pacing;
+    // Layout is published with the pixels by the volatile ready flag, once per resize.
+    private record Layout(int width, int height, int bytes) {}
+    private Layout layout = new Layout(0, 0, 0);
+    private final Schedule schedule = new Schedule();
+
+    /** Render-thread state. FX never reads or changes the capture clock. */
+    private static final class Schedule {
+        private long interval;
+        private long deadline;
+        private boolean pacing;
+
+        void setInterval(long nanos) {
+            if (nanos != interval) {
+                interval = nanos;
+                pacing = false;
+            }
+        }
+
+        boolean early(long now) {
+            return pacing && now - deadline < 0;
+        }
+
+        void submitted(long now, boolean resize) {
+            if (interval == 0) return;
+            // Preserve cadence across tick jitter. Drop missed periods after a stall.
+            if (!pacing || resize || now - deadline >= interval) deadline = now;
+            deadline += interval;
+            pacing = true;
+        }
+    }
 
     FrameMailbox(boolean onDemand) {
         this.onDemand = onDemand;
@@ -30,12 +54,8 @@ final class FrameMailbox {
         requested.set(true);
     }
 
-    // Render thread only. Changing the rate starts a new schedule.
     void setInterval(long nanos) {
-        if (nanos != interval) {
-            interval = nanos;
-            pacing = false;
-        }
+        schedule.setInterval(nanos);
     }
 
     // Render thread only. A resize is itself a request.
@@ -45,38 +65,31 @@ final class FrameMailbox {
 
     // PBO submissions need the size and request, but no CPU allocation.
     boolean reserve(int w, int h) {
-        return reserveAt(w, h, interval == 0 ? 0 : System.nanoTime());
+        return reserveAt(w, h, schedule.interval == 0 ? 0 : System.nanoTime());
     }
 
     boolean reserveAt(int w, int h, long now) {
         if (ready) return false;
         if (w <= 0 || h <= 0) throw new IllegalArgumentException("Empty framebuffer");
-        boolean resize = w != width || h != height;
+        boolean resize = w != layout.width || h != layout.height;
         // Pace new submissions only. Never consume an on-demand request early.
-        if (pacing && !resize && now - deadline < 0) return false;
+        if (!resize && schedule.early(now)) return false;
         if (onDemand && !requested.getAndSet(false) && !resize) return false;
         if (resize) {
-            bytes = Math.multiplyExact(Math.multiplyExact(w, h), 4);
+            layout = new Layout(w, h, Math.multiplyExact(Math.multiplyExact(w, h), 4));
             pixels = null;
-            width = w;
-            height = h;
         }
-        if (interval != 0) {
-            // Preserve cadence across tick jitter. Drop missed periods after a stall.
-            if (!pacing || resize || now - deadline >= interval) deadline = now;
-            deadline += interval;
-            pacing = true;
-        }
+        schedule.submitted(now, resize);
         return true;
     }
 
     int byteCount() {
-        return bytes;
+        return layout.bytes;
     }
 
     // The PBO path reserves on submission and writes only after its fence signals.
     ByteBuffer destination() {
-        if (pixels == null) pixels = ByteBuffer.allocateDirect(bytes);
+        if (pixels == null) pixels = ByteBuffer.allocateDirect(layout.bytes);
         return pixels.clear();
     }
 
@@ -102,17 +115,19 @@ final class FrameMailbox {
 
     // FX thread only, between observing ready and releasing.
     int width() {
-        return width;
+        return layout.width;
     }
 
     int height() {
-        return height;
+        return layout.height;
     }
 
     synchronized boolean copyTo(IntBuffer destination) {
         if (pixels == null) return false; // Detach revoked the mapping before this pulse.
         // Absolute big-endian reads give RRGGBBAA on every CPU. Rotate to
         // AARRGGBB, invert the OpenGL row order, and premultiply in one pass.
+        int width = layout.width;
+        int height = layout.height;
         for (int y = 0; y < height; y++) {
             int from = (height - 1 - y) * width * 4;
             int to = y * width;

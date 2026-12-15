@@ -5,7 +5,6 @@ import com.jme3.input.RawInputListener;
 import io.tlf.jme.jfx.injfx.ApplicationThreadExecutor;
 import io.tlf.jme.jfx.injfx.JmeOffscreenSurfaceContext;
 import javafx.scene.Node;
-import javafx.scene.Scene;
 
 /**
  * The base implementation of the {@link Input} for using in the ImageView.
@@ -30,11 +29,6 @@ public class JfxInput implements Input {
      * The input node.
      */
     protected Node node;
-
-    /**
-     * The scene.
-     */
-    protected Scene scene;
 
     /**
      * The flag of initializing this.
@@ -78,8 +72,8 @@ public class JfxInput implements Input {
      * @param node the node.
      */
     public void bind(Node node) {
+        if (this.node != null) unbind();
         this.node = node;
-        this.scene = node.getScene();
     }
 
     /**
@@ -87,7 +81,6 @@ public class JfxInput implements Input {
      */
     public void unbind() {
         this.node = null;
-        this.scene = null;
     }
 
     @Override
@@ -118,6 +111,7 @@ public class JfxInput implements Input {
     @Override
     public void destroy() {
         unbind();
+        initialized = false;
     }
 
     @Override

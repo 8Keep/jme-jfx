@@ -1,6 +1,10 @@
 package io.tlf.jme.jfx.injme;
 
+import com.jme3.app.Application;
 import com.jme3.app.SimpleApplication;
+import io.tlf.jme.jfx.JavaFxUI;
+import io.tlf.jme.jfx.impl.JmeUpdateLoop;
+import io.tlf.jme.jfx.impl.SceneNotifier;
 import com.jme3.app.state.AppState;
 import com.jme3.math.ColorRGBA;
 import com.jme3.renderer.RenderManager;
@@ -30,6 +34,45 @@ public final class HudSmoke extends SimpleApplication {
     private Rectangle square;
     private boolean changed;
     private int phase;
+    private boolean dialogsVerified;
+
+    private static final class Dialog extends Rectangle implements SceneNotifier, JmeUpdateLoop {
+        int attached;
+        int detached;
+        @Override public void onAttached(Application app) { attached++; }
+        @Override public void onDetached() { detached++; }
+        @Override public void update(float tpf) {}
+    }
+
+    // Queue several requests from jME before FX has applied them. The barrier runs
+    // after the corresponding callbacks have been enqueued on the render thread.
+    private void checkDialogs() {
+        JavaFxUI.setInstallAdapter(false);
+        JavaFxUI.initialize(this);
+        JavaFxUI ui = JavaFxUI.getInstance();
+        Dialog first = new Dialog();
+        Dialog second = new Dialog();
+        enqueue(() -> {
+            ui.removeDialog();
+            ui.showDialog(first);
+            ui.showDialog(second, false);
+            ui.removeDialog();
+            ui.removeDialog();
+            ui.showDialog(first);
+            ui.removeAllChildren();
+            Platform.runLater(() -> {
+                if (first.getParent() != null || second.getParent() != null) {
+                    finished.completeExceptionally(new AssertionError("Dialog remained attached"));
+                }
+                enqueue(() -> {
+                    if (first.attached != 2 || first.detached != 2 || second.attached != 1 || second.detached != 1) {
+                        finished.completeExceptionally(new AssertionError("Unbalanced dialog callbacks"));
+                    }
+                    dialogsVerified = true;
+                });
+            });
+        });
+    }
 
     private HudSmoke() {
         super(new AppState[0]);
@@ -66,6 +109,7 @@ public final class HudSmoke extends SimpleApplication {
             public void show(CursorFrame frame) {}
         });
         Platform.runLater(() -> {
+            checkDialogs();
             square = new Rectangle(64, 128, Color.RED);
             Group root = new Group(square);
             hud.setScene(new Scene(root, 128, 128, Color.TRANSPARENT), root);
@@ -80,6 +124,10 @@ public final class HudSmoke extends SimpleApplication {
 
     @Override
     public void simpleRender(RenderManager manager) {
+        if (phase == 2 && dialogsVerified && !finished.isDone()) {
+            System.out.println("HUD passed: dialog replacement, repeated close, blending and hit testing");
+            finished.complete(null);
+        }
         if (!changed || !hud.isCovered(32, 64) || finished.isDone()) return;
         if (hud.isCovered(96, 64)) throw new AssertionError("Transparent hit");
         renderer.readFrameBuffer(output, sample.clear());
@@ -89,8 +137,7 @@ public final class HudSmoke extends SimpleApplication {
             phase++;
             Platform.runLater(() -> square.setFill(new Color(0, 0, 1, 0.5)));
         } else if (phase == 1 && Math.abs((rgba >>> 8) - 128) <= 1) {
-            System.out.println("HUD passed: opaque red, half-alpha blue, transparent hit testing");
-            finished.complete(null);
+            phase++;
         }
     }
 

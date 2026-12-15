@@ -12,7 +12,6 @@ import javafx.scene.image.PixelWriter;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.tlf.jme.jfx.injfx.processor.FrameTransferSceneProcessor.TransferMode;
 
@@ -24,20 +23,8 @@ import static io.tlf.jme.jfx.injfx.processor.FrameTransferSceneProcessor.Transfe
  */
 public abstract class AbstractFrameTransfer<T> implements FrameTransfer {
 
-    protected static final int RUNNING_STATE = 1;
-    protected static final int WAITING_STATE = 2;
-    protected static final int DISPOSING_STATE = 3;
-    protected static final int DISPOSED_STATE = 4;
-
-    /**
-     * The Frame state.
-     */
-    protected final AtomicInteger frameState;
-
-    /**
-     * The Image state.
-     */
-    protected final AtomicInteger imageState;
+    private final Object captureLock = new Object();
+    private volatile boolean disposed;
 
     /**
      * The Frame buffer.
@@ -101,8 +88,6 @@ public abstract class AbstractFrameTransfer<T> implements FrameTransfer {
             int height
     ) {
         this.transferMode = transferMode;
-        this.frameState = new AtomicInteger(WAITING_STATE);
-        this.imageState = new AtomicInteger(WAITING_STATE);
         this.width = frameBuffer != null ? frameBuffer.getWidth() : width;
         this.height = frameBuffer != null ? frameBuffer.getHeight() : height;
         this.frameCount = 0;
@@ -116,11 +101,12 @@ public abstract class AbstractFrameTransfer<T> implements FrameTransfer {
             this.frameBuffer.setSrgb(true);
         }
 
-        frameByteBuffer = BufferUtils.createByteBuffer(getWidth() * getHeight() * 4);
-        byteBuffer = new byte[getWidth() * getHeight() * 4];
-        prevImageByteBuffer = new byte[getWidth() * getHeight() * 4];
-        imageByteBuffer = new byte[getWidth() * getHeight() * 4];
-        pixelWriter = getPixelWriter(destination, this.frameBuffer, width, height);
+        int size = Math.multiplyExact(Math.multiplyExact(this.width, this.height), 4);
+        frameByteBuffer = BufferUtils.createByteBuffer(size);
+        byteBuffer = new byte[size];
+        prevImageByteBuffer = new byte[size];
+        imageByteBuffer = new byte[size];
+        pixelWriter = getPixelWriter(destination, this.frameBuffer, this.width, this.height);
     }
 
     @Override
@@ -139,9 +125,7 @@ public abstract class AbstractFrameTransfer<T> implements FrameTransfer {
      * @param height      the height.
      * @return the pixel writer.
      */
-    protected PixelWriter getPixelWriter(T destination, FrameBuffer frameBuffer, int width, int height) {
-        throw new UnsupportedOperationException();
-    }
+    protected abstract PixelWriter getPixelWriter(T destination, FrameBuffer frameBuffer, int width, int height);
 
     @Override
     public int getWidth() {
@@ -156,87 +140,41 @@ public abstract class AbstractFrameTransfer<T> implements FrameTransfer {
     @Override
     public void copyFrameBufferToImage(RenderManager renderManager) {
 
-        while (!frameState.compareAndSet(WAITING_STATE, RUNNING_STATE)) {
-            if (frameState.get() == DISPOSED_STATE) {
-                return;
-            }
-        }
-
-        // Convert screenshot.
-        try {
-
+        // Hold the direct buffer until its last byte has reached the heap. Disposal
+        // must not free it between GL readback and the CPU copy.
+        synchronized (captureLock) {
+            if (disposed) return;
             frameByteBuffer.clear();
-
-            var renderer = renderManager.getRenderer();
-            renderer.readFrameBufferWithFormat(frameBuffer, frameByteBuffer, Image.Format.RGBA8);
-
-        } finally {
-            if (!frameState.compareAndSet(RUNNING_STATE, WAITING_STATE)) {
-                throw new RuntimeException("unknown problem with the frame state");
-            }
-        }
-
-        synchronized (byteBuffer) {
-            frameByteBuffer.get(byteBuffer);
-
-            if (transferMode == TransferMode.ON_CHANGES) {
-
-                final byte[] prevBuffer = getPrevImageByteBuffer();
-
-                if (Arrays.equals(prevBuffer, byteBuffer)) {
+            renderManager.getRenderer().readFrameBufferWithFormat(frameBuffer, frameByteBuffer, Image.Format.RGBA8);
+            synchronized (byteBuffer) {
+                frameByteBuffer.get(0, byteBuffer);
+                if (transferMode == TransferMode.ON_CHANGES) {
+                    byte[] previous = getPrevImageByteBuffer();
+                    if (!Arrays.equals(previous, byteBuffer)) {
+                        frameCount = 2;
+                        System.arraycopy(byteBuffer, 0, previous, 0, byteBuffer.length);
+                    }
                     if (frameCount == 0) return;
-                } else {
-                    frameCount = 2;
-                    System.arraycopy(byteBuffer, 0, prevBuffer, 0, byteBuffer.length);
+                    frameCount--;
                 }
-
-                frameByteBuffer.position(0);
-                frameCount--;
             }
         }
-
         JfxPlatform.runInFxThread(this::writeFrame);
     }
 
-    /**
-     * Write content to image.
-     */
+    /** FX owns the converted pixels. Pending callbacks can outlive the GL context. */
     protected void writeFrame() {
-
-        while (!imageState.compareAndSet(WAITING_STATE, RUNNING_STATE)) {
-            if (imageState.get() == DISPOSED_STATE) {
-                return;
-            }
+        if (disposed) return;
+        var pixels = getImageByteBuffer();
+        synchronized (byteBuffer) {
+            System.arraycopy(byteBuffer, 0, pixels, 0, byteBuffer.length);
         }
-
-        try {
-
-            var imageByteBuffer = getImageByteBuffer();
-
-            synchronized (byteBuffer) {
-                System.arraycopy(byteBuffer, 0, imageByteBuffer, 0, byteBuffer.length);
-            }
-
-            for (int i = 0, length = width * height * 4; i < length; i += 4) {
-                byte r = imageByteBuffer[i];
-                byte g = imageByteBuffer[i + 1];
-                byte b = imageByteBuffer[i + 2];
-                byte a = imageByteBuffer[i + 3];
-                imageByteBuffer[i] = b;
-                imageByteBuffer[i + 1] = g;
-                imageByteBuffer[i + 2] = r;
-                imageByteBuffer[i + 3] = a;
-            }
-
-            var pixelFormat = PixelFormat.getByteBgraInstance();
-
-            pixelWriter.setPixels(0, 0, width, height, pixelFormat, imageByteBuffer, 0, width * 4);
-
-        } finally {
-            if (!imageState.compareAndSet(RUNNING_STATE, WAITING_STATE)) {
-                throw new RuntimeException("unknown problem with the image state");
-            }
+        for (int i = 0; i < pixels.length; i += 4) {
+            byte red = pixels[i];
+            pixels[i] = pixels[i + 2];
+            pixels[i + 2] = red;
         }
+        pixelWriter.setPixels(0, 0, width, height, PixelFormat.getByteBgraInstance(), pixels, 0, width * 4);
     }
 
     /**
@@ -259,11 +197,11 @@ public abstract class AbstractFrameTransfer<T> implements FrameTransfer {
 
     @Override
     public void dispose() {
-        while (!frameState.compareAndSet(WAITING_STATE, DISPOSING_STATE)) ;
-        while (!imageState.compareAndSet(WAITING_STATE, DISPOSING_STATE)) ;
-        disposeImpl();
-        frameState.compareAndSet(DISPOSING_STATE, DISPOSED_STATE);
-        imageState.compareAndSet(DISPOSING_STATE, DISPOSED_STATE);
+        synchronized (captureLock) {
+            if (disposed) return;
+            disposed = true;
+            disposeImpl();
+        }
     }
 
     /**

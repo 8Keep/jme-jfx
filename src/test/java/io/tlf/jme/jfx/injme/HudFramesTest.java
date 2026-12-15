@@ -11,6 +11,38 @@ import java.util.function.Predicate;
 import static org.junit.jupiter.api.Assertions.*;
 
 class HudFramesTest {
+    @Test
+    void nestedCaptureCannotPublishAPartialFrameOrStealTheWritersSlot() {
+        var frames = new HudFrames(Image.Format.BGRA8, 1, 1);
+        frames.capture(source(pixels -> {
+            assertFalse(Thread.holdsLock(frames));
+            pixels.put(0x11223344);
+            frames.capture(source(nested -> {
+                nested.put(0x55667788);
+                return true;
+            }));
+            assertFalse(frames.pending());
+            return true;
+        }));
+        frames.present();
+        assertEquals(0x11223344, frames.image.getData(0).getInt(0));
+    }
+
+    @Test
+    void captureReleasesItsSlotWhenThePainterThrows() {
+        var frames = new HudFrames(Image.Format.BGRA8, 1, 1);
+        assertThrows(IllegalStateException.class, () -> frames.capture(source(pixels -> {
+            throw new IllegalStateException("Surface lost");
+        })));
+        assertFalse(frames.pending());
+        frames.capture(source(pixels -> {
+            pixels.put(-1);
+            return true;
+        }));
+        frames.present();
+        assertTrue(frames.covered(0, 0));
+    }
+
     private static EmbeddedSceneInterface source(Predicate<IntBuffer> writer) {
         return (EmbeddedSceneInterface) Proxy.newProxyInstance(HudFramesTest.class.getClassLoader(),
                 new Class<?>[]{EmbeddedSceneInterface.class}, (proxy, method, args) -> {

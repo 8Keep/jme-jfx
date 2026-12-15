@@ -7,6 +7,7 @@ import com.jme3.system.AppSettings;
 import com.jme3.system.JmeContext;
 import com.jme3.texture.FrameBuffer;
 import com.jme3.texture.Image;
+import io.tlf.jme.jfx.injfx.transfer.impl.ImageFrameTransfer;
 import javafx.application.Platform;
 import javafx.scene.Group;
 import javafx.scene.Scene;
@@ -53,6 +54,16 @@ public final class ViewportSmoke extends SimpleApplication {
 
     private void startFx() {
         Platform.setImplicitExit(false);
+        ImageView legacy = new ImageView();
+        var frameBuffer = new FrameBuffer(8, 4, 1);
+        var legacyTransfer = new ImageFrameTransfer(legacy, FrameTransferSceneProcessor.TransferMode.ALWAYS,
+                frameBuffer, 1, 1);
+        if (legacy.getImage().getWidth() != 8 || legacy.getImage().getHeight() != 4) {
+            throw new AssertionError("Destination must match the supplied framebuffer");
+        }
+        legacyTransfer.dispose();
+        legacyTransfer.dispose();
+        legacyTransfer.copyFrameBufferToImage(null); // A stale callback must not access GL after disposal.
         ImageView image = new ImageView();
         var mode = Boolean.getBoolean("mappedPbo") ? PixelBufferProcessor.Readback.PREFER_MAPPED_PBO
                 : Boolean.getBoolean("pbo") ? PixelBufferProcessor.Readback.PREFER_PBO

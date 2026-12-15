@@ -11,7 +11,6 @@ import javafx.scene.Node;
 import javafx.scene.image.ImageView;
 import javafx.scene.image.PixelWriter;
 import javafx.scene.image.WritableImage;
-import javafx.scene.input.Clipboard;
 import javafx.scene.input.TransferMode;
 
 import java.nio.ByteBuffer;
@@ -136,12 +135,6 @@ public class JmeFxDnDHandler implements HostDragStartListener {
             inputListener.setMouseDNDListener(this);
 
             assert transferMode == TransferMode.COPY : "Only Copy is supported currently";
-
-            //LOGGER.debug(dragSource, transferMode, (source, mode) -> "Drag started of " + source + " in mode " + mode);
-
-            final Clipboard clipboard = Clipboard.getSystemClipboard();
-
-            //LOGGER.debug(this, clipboard, clip -> "Clipboard : " + clip);
 
             this.dragSource = dragSource;
             this.dropTarget = sceneInterface.createDropTarget();

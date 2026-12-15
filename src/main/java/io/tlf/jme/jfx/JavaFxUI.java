@@ -11,24 +11,21 @@ import io.tlf.jme.jfx.injme.JmeFxContainer;
 import io.tlf.jme.jfx.injme.JmeFxContainerImpl;
 import io.tlf.jme.jfx.util.JfxPlatform;
 import javafx.application.Platform;
-import javafx.beans.value.ChangeListener;
-import javafx.geometry.Bounds;
 import javafx.scene.Group;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.layout.AnchorPane;
+import javafx.scene.layout.StackPane;
 import javafx.scene.paint.Color;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.logging.Logger;
+import java.util.Objects;
 
 public class JavaFxUI {
 
-    private static final Logger LOGGER = Logger.getLogger(JavaFxUI.class.getName());
-
-    private static JavaFxUI INSTANCE;
-    private static boolean installAdapter = true;
+    private static volatile JavaFxUI INSTANCE;
+    private static volatile boolean installAdapter = true;
 
     private final Application app;
     private JmeFxContainerImpl container;
@@ -38,10 +35,9 @@ public class JavaFxUI {
     private Scene scene = null;
     private final AnchorPane uiscene;
 
-    // dialog - overlays an anchorpane to stop clicking background items and allows "darkening" too.
-    private final AnchorPane dialogAnchorPanel;
-    private javafx.scene.Node dialog;
-    private ChangeListener<Bounds> dialogBoundsListener;
+    // Group keeps resizable dialog nodes at their preferred size while StackPane centers them.
+    private final Group dialogContent = new Group();
+    private final StackPane dialogLayer = new StackPane(dialogContent);
 
     private final List<JmeUpdateLoop> updatingItems = new ArrayList<>();
 
@@ -78,9 +74,10 @@ public class JavaFxUI {
             container.setScene(scene, group);
         }
 
-        dialogAnchorPanel = new AnchorPane();
-        dialogAnchorPanel.setMinWidth(app.getCamera().getWidth());
-        dialogAnchorPanel.setMinHeight(app.getCamera().getHeight());
+        AnchorPane.setTopAnchor(dialogLayer, 0.0);
+        AnchorPane.setBottomAnchor(dialogLayer, 0.0);
+        AnchorPane.setLeftAnchor(dialogLayer, 0.0);
+        AnchorPane.setRightAnchor(dialogLayer, 0.0);
 
         // we get the screen bounds now - as soon as possible - because the bound check is done in an AppState.
         // By the time the AppState is initialized the screen size could have changed and our checks would fail.
@@ -198,8 +195,7 @@ public class JavaFxUI {
     public void removeAllChildren() {
         JfxPlatform.runInFxThread(() -> {
 
-            // remove the children before we notify them.
-
+            hideDialog();
             List<javafx.scene.Node> children = new ArrayList<>(uiscene.getChildren());
             uiscene.getChildren().clear();
 
@@ -220,8 +216,8 @@ public class JavaFxUI {
                     ((SceneNotifier) node).onDetached();
                 }
 
-                if (jmeUpdateLoop) {
-                    updatingItems.remove(node);
+                if (node instanceof JmeUpdateLoop loop) {
+                    updatingItems.remove(loop);
                 }
             });
         }
@@ -245,8 +241,8 @@ public class JavaFxUI {
                     ((SceneNotifier) node).onAttached(app);
                 }
 
-                if (jmeUpdateLoop) {
-                    updatingItems.add(((JmeUpdateLoop) node));
+                if (node instanceof JmeUpdateLoop loop) {
+                    updatingItems.add(loop);
                 }
             });
         }
@@ -278,52 +274,26 @@ public class JavaFxUI {
      */
     public void showDialog(javafx.scene.Node node, boolean dimmed) {
 
-        // center the dialog
-        int scrWidth = app.getCamera().getWidth();
-        int scrHeight = app.getCamera().getHeight();
-
-        dialog = node;
-        dialogBoundsListener = (prop, oldBounds, newBounds) -> {
-            node.setLayoutX(scrWidth * 0.5 - newBounds.getWidth() * 0.5);
-            node.setLayoutY(scrHeight * 0.5 - newBounds.getHeight() * 0.5);
-        };
-
-        if (dialog instanceof JmeUpdateLoop) {
-            updatingItems.add((JmeUpdateLoop) dialog);
-        }
-
+        Objects.requireNonNull(node);
         JfxPlatform.runInFxThread(() -> {
-            dialogAnchorPanel.setStyle(null);
-
-            dialogAnchorPanel.getChildren().add(node);
-
-            if (dimmed) {
-                dialogAnchorPanel.setStyle("-fx-background-color:#000000AA");
-            }
-
-            uiscene.getChildren().add(dialogAnchorPanel);
-
-            node.boundsInParentProperty().addListener(dialogBoundsListener);
-
+            hideDialog();
+            dialogLayer.setStyle(dimmed ? "-fx-background-color:#000000AA" : "");
+            dialogContent.getChildren().add(node);
+            uiscene.getChildren().add(dialogLayer);
+            recursivelyNotifyChildrenAdded(node);
         });
     }
 
-    /**
-     * Removes the shown dialog from the scene.
-     */
+    /** Remove the current dialog, if any. */
     public void removeDialog() {
-        JfxPlatform.runInFxThread(() -> {
-            dialogAnchorPanel.getChildren().clear();
-            uiscene.getChildren().remove(dialogAnchorPanel);
-        });
+        JfxPlatform.runInFxThread(this::hideDialog);
+    }
 
-        if (dialog instanceof JmeUpdateLoop) {
-            updatingItems.remove(dialog);
-        }
-
-        dialog.boundsInParentProperty().removeListener(dialogBoundsListener);
-        dialog = null;
-        dialogBoundsListener = null;
+    private void hideDialog() {
+        if (dialogContent.getChildren().isEmpty()) return;
+        var previous = dialogContent.getChildren().removeFirst();
+        uiscene.getChildren().remove(dialogLayer);
+        recursivelyNotifyChildrenRemoved(previous);
     }
 
     /**

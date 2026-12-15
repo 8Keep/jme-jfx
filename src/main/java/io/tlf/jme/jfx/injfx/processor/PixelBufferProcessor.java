@@ -27,6 +27,7 @@ import java.nio.ByteOrder;
 import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Presents one dedicated jME viewport in an ImageView. Install last, after
@@ -55,7 +56,7 @@ public final class PixelBufferProcessor implements SceneProcessor {
     private final Mode mode;
     private Renderer renderer;
     private volatile Session session;
-    private volatile long readbackCount;
+    private final AtomicLong readbackCount = new AtomicLong();
     private volatile long interval;
 
     public PixelBufferProcessor(ImageView view, Mode mode) {
@@ -75,7 +76,7 @@ public final class PixelBufferProcessor implements SceneProcessor {
 
     /** Frames published to FX, excluding superseded PBO submissions. Includes reattachments. */
     public long getReadbackCount() {
-        return readbackCount;
+        return readbackCount.get();
     }
 
     /**
@@ -149,7 +150,7 @@ public final class PixelBufferProcessor implements SceneProcessor {
     }
 
     private void publish(FrameMailbox mailbox) {
-        readbackCount++;
+        readbackCount.incrementAndGet();
         mailbox.publish();
         Platform.requestNextPulse();
     }

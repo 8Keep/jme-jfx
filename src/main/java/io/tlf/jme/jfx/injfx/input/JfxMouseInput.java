@@ -75,8 +75,8 @@ public class JfxMouseInput extends JfxInput implements MouseInput {
 
         var properties = node.getProperties();
 
-        useLocalCoords = properties.get(PROP_USE_LOCAL_COORDS) == Boolean.TRUE;
-        inverseYCoord = properties.get(PROP_INVERSE_Y_COORD) == Boolean.TRUE;
+        useLocalCoords = Boolean.TRUE.equals(properties.get(PROP_USE_LOCAL_COORDS));
+        inverseYCoord = Boolean.TRUE.equals(properties.get(PROP_INVERSE_Y_COORD));
     }
 
     @Override
