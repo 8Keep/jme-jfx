@@ -103,7 +103,7 @@ Use `getReadbackCount()` to check how many frames reached the FX mailbox. The ex
 ## Verification
 
 ```sh
-./gradlew build
+./gradlew build reviewBridge
 ./gradlew viewportSmoke
 ./gradlew viewportSmoke -PdesktopGL
 ./gradlew test viewportSmoke -PjmeVersion=3.9.0-stable
@@ -117,6 +117,11 @@ Use `getReadbackCount()` to check how many frames reached the FX mailbox. The ex
 ./gradlew viewportBenchmark -PdesktopGL
 ./gradlew viewportBenchmark -PviewportRate=30
 ```
+
+`reviewBridge` runs SpotBugs on the main classes, interop and OpenJFX
+adapters. CI publishes the HTML and XML from `build/reports/spotbugs/`.
+The report includes mutable references. Check ownership before adding a
+defensive copy, especially for live JavaFX nodes and render targets.
 
 The smoke tests and benchmarks require a display. On Linux CI use
 `xvfb-run -a` before the command. ANGLE also needs a working Vulkan driver

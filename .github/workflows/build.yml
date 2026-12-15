@@ -36,7 +36,14 @@ jobs:
           cache-provider: basic
 
       - name: Build
-        run: ./gradlew build publishToMavenLocal --warning-mode all --no-daemon
+        run: ./gradlew build reviewBridge publishToMavenLocal --warning-mode all --no-daemon
+
+      - name: Upload static analysis
+        uses: actions/upload-artifact@v4
+        with:
+          name: bridge-spotbugs
+          path: build/reports/spotbugs/
+          if-no-files-found: error
 
       - name: Install Mesa display dependencies for SDL and ANGLE
         run: |

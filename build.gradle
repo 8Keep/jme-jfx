@@ -224,3 +224,29 @@ tasks.register("viewportBenchmark", JavaExec) {
     timeout = Duration.ofSeconds(240)
     systemProperty "desktopGL", providers.gradleProperty("desktopGL").isPresent()
 }
+
+// Analyze the adapters along with the published bridge so optional code stays covered.
+configurations.create('codeAnalysis')
+dependencies {
+    codeAnalysis 'com.github.spotbugs:spotbugs:4.9.8'
+}
+
+tasks.register('reviewBridge', JavaExec) {
+    group = 'verification'
+    description = 'Run SpotBugs on the bridge and its optional OpenJFX and shared texture adapters.'
+    classpath = configurations.codeAnalysis
+    mainClass = 'edu.umd.cs.findbugs.LaunchAppropriateUI'
+    maxHeapSize = '1g'
+    def targets = files(sourceSets.main.output.classesDirs, sourceSets.interop.output.classesDirs,
+            sourceSets.openjfx.output.classesDirs)
+    def libraries = sourceSets.main.compileClasspath + sourceSets.main.runtimeClasspath
+    def reports = layout.buildDirectory.dir('reports/spotbugs').get().asFile
+    inputs.files targets, libraries
+    outputs.files new File(reports, 'bridge.xml'), new File(reports, 'bridge.html')
+    doFirst {
+        reports.mkdirs()
+        args '-textui', '-medium', '-effort:max', "-xml:withMessages=${reports}/bridge.xml",
+                "-html=${reports}/bridge.html", '-auxclasspath', libraries.asPath
+        args targets.files
+    }
+}
