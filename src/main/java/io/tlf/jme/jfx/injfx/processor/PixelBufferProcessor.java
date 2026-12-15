@@ -56,6 +56,7 @@ public final class PixelBufferProcessor implements SceneProcessor {
     private Renderer renderer;
     private volatile Session session;
     private volatile long readbackCount;
+    private volatile long interval;
 
     public PixelBufferProcessor(ImageView view, Mode mode) {
         this(view, mode, Readback.SYNCHRONOUS);
@@ -75,6 +76,16 @@ public final class PixelBufferProcessor implements SceneProcessor {
     /** Frames published to FX, excluding superseded PBO submissions. Includes reattachments. */
     public long getReadbackCount() {
         return readbackCount;
+    }
+
+    /**
+     * Set a target rate for new readbacks, or zero for unrestricted delivery
+     * (the default). Does not throttle jME rendering or polling pending PBOs.
+     * Initial frames and resizes bypass pacing. Safe from any thread.
+     */
+    public void setTargetFrameRate(int framesPerSecond) {
+        if (framesPerSecond < 0) throw new IllegalArgumentException("Negative frame rate");
+        interval = framesPerSecond == 0 ? 0 : Math.max(1, 1_000_000_000L / framesPerSecond);
     }
 
     /** Thread safe. Requests coalesce until the next available render. */
@@ -113,6 +124,7 @@ public final class PixelBufferProcessor implements SceneProcessor {
             throw new IllegalArgumentException("Expected a resolved offscreen color framebuffer");
         }
         if (mailbox.ready()) return;
+        mailbox.setInterval(interval);
         if (pbo != null) {
             try {
                 if (pbo.pump(renderer, out, mailbox)) publish(mailbox);

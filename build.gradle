@@ -201,6 +201,7 @@ tasks.register("viewportBenchmark", JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = "io.tlf.jme.jfx.injfx.processor.ViewportBenchmark"
     systemProperty "prism.verbose", true
+    systemProperty "viewportRate", providers.gradleProperty("viewportRate").getOrElse("0")
     jvmArgs "--enable-native-access=ALL-UNNAMED"
     timeout = Duration.ofSeconds(240)
     systemProperty "desktopGL", providers.gradleProperty("desktopGL").isPresent()

@@ -6,11 +6,75 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.IntBuffer;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class FrameMailboxTest {
+    @Test
+    void mappedStorageCanBeReusedAsSoonAsRevocationReturns() throws Exception {
+        var mailbox = new FrameMailbox(false);
+        int width = 4096;
+        var mapped = ByteBuffer.allocateDirect(width * 4);
+        var barrier = new CyclicBarrier(2);
+        var reader = CompletableFuture.runAsync(() -> {
+            var dest = IntBuffer.allocate(width);
+            try {
+                for (int frame = 1; frame <= 100; frame++) {
+                    barrier.await(5, TimeUnit.SECONDS);
+                    if (mailbox.copyTo(dest)) {
+                        for (int x = 0; x < width; x++) assertEquals(0xff000000 | frame, dest.get(x));
+                    }
+                    mailbox.release();
+                    barrier.await(5, TimeUnit.SECONDS);
+                }
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        for (int frame = 1; frame <= 100; frame++) {
+            assertTrue(mailbox.reserve(width, 1));
+            for (int x = 0; x < width; x++) mapped.putInt(4 * x, frame << 8 | 255);
+            mailbox.borrow(mapped);
+            mailbox.publish();
+            barrier.await(5, TimeUnit.SECONDS);
+            mailbox.revoke();
+            for (int x = 0; x < width; x++) mapped.putInt(4 * x, 0);
+            barrier.await(5, TimeUnit.SECONDS);
+        }
+        reader.get(10, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void pacesSubmissionsAcrossJitterWithoutCatchingUpAfterStalls() {
+        FrameMailbox mailbox = new FrameMailbox(false);
+        mailbox.setInterval(100);
+        assertTrue(mailbox.reserveAt(1, 1, 0));
+        assertFalse(mailbox.reserveAt(1, 1, 99));
+        assertTrue(mailbox.reserveAt(1, 1, 105));
+        assertTrue(mailbox.reserveAt(1, 1, 200));
+        assertTrue(mailbox.reserveAt(1, 1, 850));
+        assertFalse(mailbox.reserveAt(1, 1, 900));
+        assertTrue(mailbox.reserveAt(1, 1, 950));
+        mailbox.setInterval(0);
+        assertTrue(mailbox.reserveAt(1, 1, 951));
+    }
+
+    @Test
+    void preservesDemandAcrossRateLimitAndResizesImmediately() {
+        FrameMailbox mailbox = new FrameMailbox(true);
+        mailbox.setInterval(100);
+        assertTrue(mailbox.reserveAt(1, 1, 0));
+        mailbox.request();
+        assertFalse(mailbox.reserveAt(1, 1, 90));
+        assertTrue(mailbox.reserveAt(1, 1, 100));
+        assertFalse(mailbox.reserveAt(1, 1, 200));
+        assertTrue(mailbox.reserveAt(2, 1, 201));
+        assertTrue(mailbox.reserveAt(1, 1, 202));
+        assertFalse(mailbox.reserveAt(1, 1, 302));
+    }
+
     @Test
     void borrowsNativeOrderPixelsUntilReleasedAndFallsBackToOwnedStorage() {
         FrameMailbox mailbox = new FrameMailbox(false);

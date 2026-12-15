@@ -58,6 +58,7 @@ public final class ViewportSmoke extends SimpleApplication {
                 : Boolean.getBoolean("pbo") ? PixelBufferProcessor.Readback.PREFER_PBO
                 : PixelBufferProcessor.Readback.SYNCHRONOUS;
         transfer = new PixelBufferProcessor(image, PixelBufferProcessor.Mode.ON_DEMAND, mode);
+        transfer.setTargetFrameRate(4);
         Stage stage = new Stage();
         Group parent = new Group(image);
         Scene scene = new Scene(parent, 160, 90);

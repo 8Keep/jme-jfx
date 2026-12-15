@@ -106,8 +106,9 @@ final class PboReadback implements AutoCloseable {
         int rowLength = get(GL_PACK_ROW_LENGTH);
         int rows = get(GL_PACK_SKIP_ROWS);
         int pixels = get(GL_PACK_SKIP_PIXELS);
+        boolean resetPack = alignment != 4 || rowLength != 0 || rows != 0 || pixels != 0;
         try {
-            pack(4, 0, 0, 0);
+            if (resetPack) pack(4, 0, 0, 0);
             if (es) {
                 GLES30.glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, 0L);
                 slot.fence = GLES30.glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -120,7 +121,7 @@ final class PboReadback implements AutoCloseable {
             check("read");
             if (slot.fence == 0) throw new Failure("Missing readback fence");
         } finally {
-            pack(alignment, rowLength, rows, pixels);
+            if (resetPack) pack(alignment, rowLength, rows, pixels);
         }
     }
 

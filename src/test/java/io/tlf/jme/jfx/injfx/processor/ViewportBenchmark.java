@@ -119,6 +119,7 @@ public final class ViewportBenchmark extends SimpleApplication {
         }
         transfer = new PixelBufferProcessor(image, PixelBufferProcessor.Mode.CONTINUOUS,
                 MODES[index % MODES.length]);
+        transfer.setTargetFrameRate(Integer.getInteger("viewportRate", 0));
         viewPort.addProcessor(transfer);
         sequence = 0;
         marker.b = (index + 1) / 255f;

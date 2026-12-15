@@ -18,6 +18,9 @@ final class FrameMailbox {
     private int width;
     private int height;
     private int bytes;
+    private long interval;
+    private long deadline;
+    private boolean pacing;
 
     FrameMailbox(boolean onDemand) {
         this.onDemand = onDemand;
@@ -27,6 +30,14 @@ final class FrameMailbox {
         requested.set(true);
     }
 
+    // Render thread only. Changing the rate starts a new schedule.
+    void setInterval(long nanos) {
+        if (nanos != interval) {
+            interval = nanos;
+            pacing = false;
+        }
+    }
+
     // Render thread only. A resize is itself a request.
     ByteBuffer begin(int w, int h) {
         return reserve(w, h) ? destination() : null;
@@ -34,15 +45,27 @@ final class FrameMailbox {
 
     // PBO submissions need the size and request, but no CPU allocation.
     boolean reserve(int w, int h) {
+        return reserveAt(w, h, interval == 0 ? 0 : System.nanoTime());
+    }
+
+    boolean reserveAt(int w, int h, long now) {
         if (ready) return false;
         if (w <= 0 || h <= 0) throw new IllegalArgumentException("Empty framebuffer");
         boolean resize = w != width || h != height;
+        // Pace new submissions only. Never consume an on-demand request early.
+        if (pacing && !resize && now - deadline < 0) return false;
         if (onDemand && !requested.getAndSet(false) && !resize) return false;
         if (resize) {
             bytes = Math.multiplyExact(Math.multiplyExact(w, h), 4);
             pixels = null;
             width = w;
             height = h;
+        }
+        if (interval != 0) {
+            // Preserve cadence across tick jitter. Drop missed periods after a stall.
+            if (!pacing || resize || now - deadline >= interval) deadline = now;
+            deadline += interval;
+            pacing = true;
         }
         return true;
     }
