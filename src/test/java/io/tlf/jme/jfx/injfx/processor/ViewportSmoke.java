@@ -22,6 +22,9 @@ public final class ViewportSmoke extends SimpleApplication {
     private PixelBufferProcessor transfer;
     private FrameBuffer output;
     private int idleFrames;
+    private int hiddenFrames;
+    private long beforeHide;
+    private Runnable resume;
     private int phase;
 
     private ViewportSmoke() {
@@ -49,13 +52,15 @@ public final class ViewportSmoke extends SimpleApplication {
     }
 
     private void startFx() {
+        Platform.setImplicitExit(false);
         ImageView image = new ImageView();
         var mode = Boolean.getBoolean("mappedPbo") ? PixelBufferProcessor.Readback.PREFER_MAPPED_PBO
                 : Boolean.getBoolean("pbo") ? PixelBufferProcessor.Readback.PREFER_PBO
                 : PixelBufferProcessor.Readback.SYNCHRONOUS;
         transfer = new PixelBufferProcessor(image, PixelBufferProcessor.Mode.ON_DEMAND, mode);
         Stage stage = new Stage();
-        Scene scene = new Scene(new Group(image), 160, 90);
+        Group parent = new Group(image);
+        Scene scene = new Scene(parent, 160, 90);
         stage.setScene(scene);
         stage.show();
         scene.addPostLayoutPulseListener(() -> {
@@ -83,11 +88,32 @@ public final class ViewportSmoke extends SimpleApplication {
                     viewPort.addProcessor(transfer);
                 });
             } else if (phase == 3 && frame.getWidth() == 80 && argb == 0xff00ff00) {
-                System.out.println("Viewport passed: red, idle, blue, resized blue, reattached green");
+                phase++;
+                parent.setVisible(false);
+                checkSuspended(ColorRGBA.Yellow, () -> parent.setVisible(true));
+            } else if (phase == 4 && argb == 0xffffff00) {
+                phase++;
+                stage.hide();
+                checkSuspended(ColorRGBA.Magenta, stage::show);
+            } else if (phase == 5 && argb == 0xffff00ff) {
+                phase++;
+                image.setVisible(false);
+                checkSuspended(ColorRGBA.Cyan, () -> image.setVisible(true));
+            } else if (phase == 6 && argb == 0xff00ffff) {
+                System.out.println("Viewport passed: idle, resize, reattach, hidden parent, stage and view");
                 finished.complete(null);
             }
         });
         start(JmeContext.Type.OffscreenSurface);
+    }
+
+    private void checkSuspended(ColorRGBA next, Runnable show) {
+        enqueue(() -> {
+            viewPort.setBackgroundColor(next);
+            beforeHide = transfer.getReadbackCount();
+            hiddenFrames = 12;
+            resume = show;
+        });
     }
 
     @Override
@@ -99,6 +125,13 @@ public final class ViewportSmoke extends SimpleApplication {
 
     @Override
     public void simpleUpdate(float tpf) {
+        if (hiddenFrames > 0) {
+            if (transfer.getReadbackCount() != beforeHide) {
+                finished.completeExceptionally(new AssertionError("Readback while hidden"));
+            }
+            transfer.requestFrame();
+            if (--hiddenFrames == 0) Platform.runLater(resume);
+        }
         if (idleFrames > 0 && --idleFrames == 0) {
             if (transfer.isUsingPbo() != (Boolean.getBoolean("pbo") || Boolean.getBoolean("mappedPbo"))) {
                 finished.completeExceptionally(new AssertionError("Unexpected readback backend"));

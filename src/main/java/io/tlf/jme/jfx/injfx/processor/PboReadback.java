@@ -31,7 +31,7 @@ final class PboReadback implements AutoCloseable {
     private final boolean es;
     private final boolean mapped;
     private Slot held;
-    private FrameMailbox borrower;
+    private FrameMailbox owner;
     private int first, pending, width, height;
 
     static PboReadback create(Renderer renderer, boolean mapped) {
@@ -49,8 +49,9 @@ final class PboReadback implements AutoCloseable {
     boolean pump(Renderer renderer, FrameBuffer out, FrameMailbox mailbox) {
         if (mailbox.ready()) return false;
         int w = out.getWidth(), h = out.getHeight();
-        if (w != width || h != height) {
+        if (owner != mailbox || w != width || h != height) {
             close();
+            owner = mailbox;
             width = w;
             height = h;
             mailbox.request();
@@ -61,7 +62,9 @@ final class PboReadback implements AutoCloseable {
         int original = get(GL_PIXEL_PACK_BUFFER_BINDING);
         try {
             if (held != null) {
-                revoke();
+                owner.revoke();
+                bind(held.id);
+                held = null;
                 unmap();
             }
             int completed = 0;
@@ -137,7 +140,6 @@ final class PboReadback implements AutoCloseable {
         if (slot.mapping == null) throw new Failure("Could not map PBO");
         if (mapped) {
             held = slot;
-            borrower = mailbox;
             mailbox.borrow(slot.mapping);
             return;
         }
@@ -146,13 +148,6 @@ final class PboReadback implements AutoCloseable {
         } finally {
             unmap();
         }
-    }
-
-    private void revoke() {
-        borrower.revoke();
-        borrower = null;
-        bind(held.id);
-        held = null;
     }
 
     private void unmap() {
@@ -194,13 +189,14 @@ final class PboReadback implements AutoCloseable {
 
     @Override
     public void close() {
+        if (owner == null) return;
         if (held != null) {
             // Deleting a mapped GL buffer implicitly unmaps it. Revoke access
             // first, even if FX never schedules another pulse.
-            borrower.revoke();
-            borrower = null;
+            owner.revoke();
             held = null;
         }
+        owner = null;
         for (Slot slot : slots) {
             if (slot.fence != 0) deleteFence(slot);
             if (slot.id != 0) {

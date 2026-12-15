@@ -9,18 +9,23 @@ import com.jme3.renderer.queue.RenderQueue;
 import com.jme3.texture.FrameBuffer;
 import com.jme3.texture.Image;
 import javafx.application.Platform;
-import javafx.beans.value.ChangeListener;
+import javafx.beans.InvalidationListener;
+import javafx.beans.Observable;
 import javafx.geometry.Rectangle2D;
+import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.image.ImageView;
 import javafx.scene.image.PixelBuffer;
 import javafx.scene.image.PixelFormat;
 import javafx.scene.image.WritableImage;
+import javafx.stage.Stage;
+import javafx.stage.Window;
 import javafx.util.Callback;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.IntBuffer;
+import java.util.ArrayList;
 import java.util.Objects;
 
 /**
@@ -75,7 +80,8 @@ public final class PixelBufferProcessor implements SceneProcessor {
     /** Thread safe. Requests coalesce until the next available render. */
     public void requestFrame() {
         Session current = session;
-        if (current != null) current.mailbox.request();
+        FrameMailbox mailbox = current == null ? null : current.mailbox;
+        if (mailbox != null) mailbox.request();
     }
 
     @Override
@@ -98,11 +104,14 @@ public final class PixelBufferProcessor implements SceneProcessor {
     @Override
     public void postFrame(FrameBuffer out) {
         Session current = session;
-        if (current == null || !current.attached) return;
+        FrameMailbox mailbox = current == null ? null : current.mailbox;
+        if (mailbox == null) {
+            if (pbo != null) pbo.close();
+            return;
+        }
         if (out == null || out.getSamples() > 1 || out.getColorTarget() == null) {
             throw new IllegalArgumentException("Expected a resolved offscreen color framebuffer");
         }
-        FrameMailbox mailbox = current.mailbox;
         if (mailbox.ready()) return;
         if (pbo != null) {
             try {
@@ -150,14 +159,15 @@ public final class PixelBufferProcessor implements SceneProcessor {
     @Override public void postQueue(RenderQueue queue) {}
     @Override public void setProfiler(AppProfiler profiler) {}
 
-    // Each attachment gets a fresh mailbox. Delayed callbacks from an old
-    // viewport cannot present its pending frame after reinitialization.
+    // Only FX follows the visibility chain. The render thread needs just
+    // a volatile read and cannot publish an old frame into a resumed view.
     private final class Session {
-        final FrameMailbox mailbox = new FrameMailbox(mode == Mode.ON_DEMAND);
-        volatile boolean attached;
+        volatile FrameMailbox mailbox;
+        private Scene active;
+        private final ArrayList<Observable> watched = new ArrayList<>();
+        private final InvalidationListener visibility = ignored -> attach();
         private PixelBuffer<IntBuffer> buffer;
         private final Runnable pulse = this::present;
-        private final ChangeListener<Scene> listener = (property, old, next) -> move(old, next);
         private final Callback<PixelBuffer<IntBuffer>, Rectangle2D> update = image -> {
             mailbox.copyTo(image.getBuffer());
             return null; // Entire image is dirty.
@@ -165,28 +175,47 @@ public final class PixelBufferProcessor implements SceneProcessor {
 
         void attach() {
             if (session != this) return;
-            view.sceneProperty().addListener(listener);
-            move(null, view.getScene());
+            detach();
+            watch(view.sceneProperty());
+            Scene scene = view.getScene();
+            if (scene == null) return;
+            watch(scene.windowProperty());
+            Window window = scene.getWindow();
+            if (window == null) return;
+            watch(window.showingProperty());
+            if (!window.isShowing()) return;
+            if (window instanceof Stage stage) {
+                watch(stage.iconifiedProperty());
+                if (stage.isIconified()) return;
+            }
+            for (Node node = view; node != null; node = node.getParent()) {
+                watch(node.visibleProperty());
+                if (!node.isVisible()) return;
+                watch(node.parentProperty());
+            }
+            active = scene;
+            scene.addPreLayoutPulseListener(pulse);
+            mailbox = new FrameMailbox(mode == Mode.ON_DEMAND);
+            Platform.requestNextPulse();
+        }
+
+        private void watch(Observable property) {
+            property.addListener(visibility);
+            watched.add(property);
         }
 
         void detach() {
-            view.sceneProperty().removeListener(listener);
-            move(view.getScene(), null);
-        }
-
-        private void move(Scene old, Scene next) {
-            if (old != null) old.removePreLayoutPulseListener(pulse);
-            attached = false;
-            if (next != null) {
-                next.addPreLayoutPulseListener(pulse);
-                mailbox.request();
-                attached = true;
-                Platform.requestNextPulse();
-            }
+            mailbox = null;
+            if (active != null) active.removePreLayoutPulseListener(pulse);
+            active = null;
+            for (Observable property : watched) property.removeListener(visibility);
+            watched.clear();
         }
 
         private void present() {
-            if (session != this || !mailbox.ready()) return;
+            // An image listener can hide or reparent the view during setImage.
+            FrameMailbox mailbox = this.mailbox;
+            if (session != this || mailbox == null || !mailbox.ready()) return;
             try {
                 int width = mailbox.width();
                 int height = mailbox.height();
