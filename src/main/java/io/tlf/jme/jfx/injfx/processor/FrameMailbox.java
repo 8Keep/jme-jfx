@@ -1,6 +1,7 @@
 package io.tlf.jme.jfx.injfx.processor;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.IntBuffer;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -16,6 +17,7 @@ final class FrameMailbox {
     private ByteBuffer pixels;
     private int width;
     private int height;
+    private int bytes;
 
     FrameMailbox(boolean onDemand) {
         this.onDemand = onDemand;
@@ -27,21 +29,44 @@ final class FrameMailbox {
 
     // Render thread only. A resize is itself a request.
     ByteBuffer begin(int w, int h) {
-        if (ready) return null;
+        return reserve(w, h) ? destination() : null;
+    }
+
+    // PBO submissions need the size and request, but no CPU allocation.
+    boolean reserve(int w, int h) {
+        if (ready) return false;
         if (w <= 0 || h <= 0) throw new IllegalArgumentException("Empty framebuffer");
         boolean resize = w != width || h != height;
-        if (onDemand && !requested.getAndSet(false) && !resize) return null;
+        if (onDemand && !requested.getAndSet(false) && !resize) return false;
         if (resize) {
-            pixels = ByteBuffer.allocateDirect(Math.multiplyExact(Math.multiplyExact(w, h), 4));
+            bytes = Math.multiplyExact(Math.multiplyExact(w, h), 4);
+            pixels = null;
             width = w;
             height = h;
         }
-        return destination();
+        return true;
+    }
+
+    int byteCount() {
+        return bytes;
     }
 
     // The PBO path reserves on submission and writes only after its fence signals.
     ByteBuffer destination() {
+        if (pixels == null) pixels = ByteBuffer.allocateDirect(bytes);
         return pixels.clear();
+    }
+
+    void borrow(ByteBuffer mapped) {
+        // LWJGL returns native-order views. Keep the scalar converter's
+        // RRGGBBAA layout identical on both readback paths.
+        pixels = mapped.order(ByteOrder.BIG_ENDIAN);
+    }
+
+    // A detach can race a pending FX pulse. Wait only for the actual memory
+    // access, never for JavaFX callbacks, layout, or the next pulse.
+    synchronized void revoke() {
+        pixels = null;
     }
 
     void publish() {
@@ -61,7 +86,8 @@ final class FrameMailbox {
         return height;
     }
 
-    void copyTo(IntBuffer destination) {
+    synchronized boolean copyTo(IntBuffer destination) {
+        if (pixels == null) return false; // Detach revoked the mapping before this pulse.
         // Absolute big-endian reads give RRGGBBAA on every CPU. Rotate to
         // AARRGGBB, invert the OpenGL row order, and premultiply in one pass.
         for (int y = 0; y < height; y++) {
@@ -80,6 +106,7 @@ final class FrameMailbox {
                 destination.put(to + x, argb);
             }
         }
+        return true;
     }
 
     void release() {

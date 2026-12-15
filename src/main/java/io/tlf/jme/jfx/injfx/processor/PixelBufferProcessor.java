@@ -32,7 +32,17 @@ import java.util.Objects;
 public final class PixelBufferProcessor implements SceneProcessor {
     public enum Mode { CONTINUOUS, ON_DEMAND }
 
-    public enum Readback { SYNCHRONOUS, PREFER_PBO }
+    public enum Readback {
+        SYNCHRONOUS,
+        PREFER_PBO,
+        /**
+         * FX reads the completed GL mapping directly. Remove this processor
+         * on the render thread before restarting or destroying the GL context.
+         * This includes application shutdown. Use PREFER_PBO when the context
+         * lifetime cannot be controlled.
+         */
+        PREFER_MAPPED_PBO
+    }
 
     private final Readback readback;
     private PboReadback pbo;
@@ -72,7 +82,9 @@ public final class PixelBufferProcessor implements SceneProcessor {
     public void initialize(RenderManager manager, ViewPort viewport) {
         if (isInitialized()) throw new IllegalStateException("Already attached");
         renderer = manager.getRenderer();
-        if (readback == Readback.PREFER_PBO) pbo = PboReadback.create(renderer);
+        if (readback != Readback.SYNCHRONOUS) {
+            pbo = PboReadback.create(renderer, readback == Readback.PREFER_MAPPED_PBO);
+        }
         Session next = new Session();
         session = next;
         Platform.runLater(next::attach);
@@ -182,8 +194,9 @@ public final class PixelBufferProcessor implements SceneProcessor {
                     IntBuffer pixels = ByteBuffer.allocateDirect(width * height * 4)
                             .order(ByteOrder.nativeOrder()).asIntBuffer();
                     buffer = new PixelBuffer<>(width, height, pixels, PixelFormat.getIntArgbPreInstance());
-                    mailbox.copyTo(pixels);
-                    view.setImage(new WritableImage(buffer));
+                    if (mailbox.copyTo(pixels) && session == this) {
+                        view.setImage(new WritableImage(buffer));
+                    }
                 } else {
                     buffer.updateBuffer(update);
                 }

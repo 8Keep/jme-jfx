@@ -50,9 +50,10 @@ public final class ViewportSmoke extends SimpleApplication {
 
     private void startFx() {
         ImageView image = new ImageView();
-        transfer = new PixelBufferProcessor(image, PixelBufferProcessor.Mode.ON_DEMAND,
-                Boolean.getBoolean("pbo") ? PixelBufferProcessor.Readback.PREFER_PBO
-                        : PixelBufferProcessor.Readback.SYNCHRONOUS);
+        var mode = Boolean.getBoolean("mappedPbo") ? PixelBufferProcessor.Readback.PREFER_MAPPED_PBO
+                : Boolean.getBoolean("pbo") ? PixelBufferProcessor.Readback.PREFER_PBO
+                : PixelBufferProcessor.Readback.SYNCHRONOUS;
+        transfer = new PixelBufferProcessor(image, PixelBufferProcessor.Mode.ON_DEMAND, mode);
         Stage stage = new Stage();
         Scene scene = new Scene(new Group(image), 160, 90);
         stage.setScene(scene);
@@ -99,7 +100,7 @@ public final class ViewportSmoke extends SimpleApplication {
     @Override
     public void simpleUpdate(float tpf) {
         if (idleFrames > 0 && --idleFrames == 0) {
-            if (transfer.isUsingPbo() != Boolean.getBoolean("pbo")) {
+            if (transfer.isUsingPbo() != (Boolean.getBoolean("pbo") || Boolean.getBoolean("mappedPbo"))) {
                 finished.completeExceptionally(new AssertionError("Unexpected readback backend"));
             }
             if (transfer.getReadbackCount() != 1) {

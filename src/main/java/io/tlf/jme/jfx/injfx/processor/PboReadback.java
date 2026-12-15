@@ -13,7 +13,8 @@ import static org.lwjgl.opengl.GL32C.*;
 
 /**
  * Two pixel pack buffers, owned exclusively by the current jME GL context.
- * Poll with zero timeout. Copy out before unmapping so FX can outlive GL teardown.
+ * Poll with zero timeout. In mapped mode a completed slot stays mapped until
+ * FX releases the mailbox. All GL operations still run on the render thread.
  */
 final class PboReadback implements AutoCloseable {
     static final class Failure extends RuntimeException {
@@ -28,20 +29,25 @@ final class PboReadback implements AutoCloseable {
 
     private final Slot[] slots = {new Slot(), new Slot()};
     private final boolean es;
+    private final boolean mapped;
+    private Slot held;
+    private FrameMailbox borrower;
     private int first, pending, width, height;
 
-    static PboReadback create(Renderer renderer) {
+    static PboReadback create(Renderer renderer, boolean mapped) {
         if (!(renderer instanceof GLRenderer)) return null;
-        if (renderer.getCaps().contains(Caps.OpenGLES30)) return new PboReadback(true);
-        if (renderer.getCaps().contains(Caps.OpenGL32)) return new PboReadback(false);
+        if (renderer.getCaps().contains(Caps.OpenGLES30)) return new PboReadback(true, mapped);
+        if (renderer.getCaps().contains(Caps.OpenGL32)) return new PboReadback(false, mapped);
         return null;
     }
 
-    private PboReadback(boolean es) {
+    private PboReadback(boolean es, boolean mapped) {
         this.es = es;
+        this.mapped = mapped;
     }
 
     boolean pump(Renderer renderer, FrameBuffer out, FrameMailbox mailbox) {
+        if (mailbox.ready()) return false;
         int w = out.getWidth(), h = out.getHeight();
         if (w != width || h != height) {
             close();
@@ -50,10 +56,14 @@ final class PboReadback implements AutoCloseable {
             mailbox.request();
         }
         // A pending demand must drain even when no new frames are requested.
-        ByteBuffer target = pending < slots.length ? mailbox.begin(w, h) : null;
-        if (target == null && pending == 0) return false;
+        boolean submit = pending < slots.length && mailbox.reserve(w, h);
+        if (!submit && pending == 0 && held == null) return false;
         int original = get(GL_PIXEL_PACK_BUFFER_BINDING);
         try {
+            if (held != null) {
+                revoke();
+                unmap();
+            }
             int completed = 0;
             while (completed < pending && signalled(slots[(first + completed) % slots.length])) {
                 completed++;
@@ -62,14 +72,14 @@ final class PboReadback implements AutoCloseable {
                 for (int i = 0; i < completed; i++) {
                     Slot slot = slots[first];
                     deleteFence(slot);
-                    if (i == completed - 1) copy(slot, mailbox.destination());
+                    if (i == completed - 1) deliver(slot, mailbox);
                     first = (first + 1) % slots.length;
                     pending--;
                 }
             }
-            if (target != null) {
+            if (submit) {
                 renderer.setFrameBuffer(out);
-                submit(slots[(first + pending) % slots.length], target.capacity());
+                submit(slots[(first + pending) % slots.length], mailbox.byteCount());
                 pending++;
             }
             return completed > 0;
@@ -118,19 +128,36 @@ final class PboReadback implements AutoCloseable {
         return status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED;
     }
 
-    private void copy(Slot slot, ByteBuffer target) {
+    private void deliver(Slot slot, FrameMailbox mailbox) {
         bind(slot.id);
-        int bytes = target.capacity();
+        int bytes = mailbox.byteCount();
         slot.mapping = es
                 ? GLES30.glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT, slot.mapping)
                 : glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT, slot.mapping);
         if (slot.mapping == null) throw new Failure("Could not map PBO");
-        try {
-            target.put(0, slot.mapping, 0, bytes);
-        } finally {
-            boolean valid = es ? GLES30.glUnmapBuffer(GL_PIXEL_PACK_BUFFER) : glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
-            if (!valid) throw new Failure("Invalid PBO contents");
+        if (mapped) {
+            held = slot;
+            borrower = mailbox;
+            mailbox.borrow(slot.mapping);
+            return;
         }
+        try {
+            mailbox.destination().put(0, slot.mapping, 0, bytes);
+        } finally {
+            unmap();
+        }
+    }
+
+    private void revoke() {
+        borrower.revoke();
+        borrower = null;
+        bind(held.id);
+        held = null;
+    }
+
+    private void unmap() {
+        boolean valid = es ? GLES30.glUnmapBuffer(GL_PIXEL_PACK_BUFFER) : glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        if (!valid) throw new Failure("Invalid PBO contents");
     }
 
     private void check(String operation) {
@@ -167,6 +194,13 @@ final class PboReadback implements AutoCloseable {
 
     @Override
     public void close() {
+        if (held != null) {
+            // Deleting a mapped GL buffer implicitly unmaps it. Revoke access
+            // first, even if FX never schedules another pulse.
+            borrower.revoke();
+            borrower = null;
+            held = null;
+        }
         for (Slot slot : slots) {
             if (slot.fence != 0) deleteFence(slot);
             if (slot.id != 0) {

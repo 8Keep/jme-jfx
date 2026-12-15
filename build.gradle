@@ -89,6 +89,7 @@ tasks.register("viewportSmoke", JavaExec) {
     jvmArgs "--enable-native-access=ALL-UNNAMED"
     timeout = Duration.ofSeconds(60)
     systemProperty "pbo", providers.gradleProperty("pbo").isPresent()
+    systemProperty "mappedPbo", providers.gradleProperty("mappedPbo").isPresent()
     systemProperty "desktopGL", providers.gradleProperty("desktopGL").isPresent()
 }
 
@@ -191,5 +192,16 @@ tasks.register("readbackBenchmark", JavaExec) {
     mainClass = "io.tlf.jme.jfx.injfx.processor.ReadbackBenchmark"
     jvmArgs "--enable-native-access=ALL-UNNAMED"
     timeout = Duration.ofSeconds(120)
+    systemProperty "desktopGL", providers.gradleProperty("desktopGL").isPresent()
+}
+
+tasks.register("viewportBenchmark", JavaExec) {
+    group = "verification"
+    description = "Measure animated jME viewport delivery through a live JavaFX pulse."
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "io.tlf.jme.jfx.injfx.processor.ViewportBenchmark"
+    systemProperty "prism.verbose", true
+    jvmArgs "--enable-native-access=ALL-UNNAMED"
+    timeout = Duration.ofSeconds(240)
     systemProperty "desktopGL", providers.gradleProperty("desktopGL").isPresent()
 }

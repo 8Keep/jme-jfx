@@ -52,5 +52,10 @@ jobs:
       - name: Exercise ANGLE with Mesa Vulkan
         run: xvfb-run -a ./gradlew viewportSmoke hudSmoke -Ppbo --no-daemon
 
+      - name: Check mapped readback on ANGLE and desktop GL
+        run: |
+          xvfb-run -a ./gradlew viewportSmoke -PmappedPbo --no-daemon
+          xvfb-run -a ./gradlew viewportSmoke -PmappedPbo -PdesktopGL --no-daemon
+
       - name: Check jME 3.9 compatibility
         run: xvfb-run -a ./gradlew test viewportSmoke hudSmoke -PjmeVersion=3.9.0-stable --no-daemon

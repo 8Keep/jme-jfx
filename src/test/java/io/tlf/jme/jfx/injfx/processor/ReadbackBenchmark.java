@@ -8,6 +8,8 @@ import com.jme3.system.JmeContext;
 import com.jme3.texture.FrameBuffer;
 import com.jme3.texture.Image;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -52,10 +54,12 @@ public final class ReadbackBenchmark extends SimpleApplication {
                 var output = new FrameBuffer(width, width * 9 / 16, 1);
                 output.addColorTarget(FrameBuffer.FrameBufferTarget.newTarget(Image.Format.RGBA8));
                 renderer.setFrameBuffer(output);
-                measure(output, null);
-                try (var ring = PboReadback.create(renderer)) {
-                    if (ring == null) throw new IllegalStateException("PBO backend unavailable");
-                    measure(output, ring);
+                measure(output, null, "sync");
+                for (boolean mapped : new boolean[]{false, true}) {
+                    try (var ring = PboReadback.create(renderer, mapped)) {
+                        if (ring == null) throw new IllegalStateException("PBO backend unavailable");
+                        measure(output, ring, mapped ? "mapped" : "staged");
+                    }
                 }
                 renderer.setFrameBuffer(null);
                 output.dispose();
@@ -66,10 +70,13 @@ public final class ReadbackBenchmark extends SimpleApplication {
         }
     }
 
-    private void measure(FrameBuffer output, PboReadback ring) {
+    private void measure(FrameBuffer output, PboReadback ring, String mode) {
         FrameMailbox mailbox = new FrameMailbox(false);
         int age = 0, delivered = 0, last = 0;
         long[] times = new long[SAMPLES];
+        long[] converted = new long[SAMPLES];
+        var pixels = ByteBuffer.allocateDirect(output.getWidth() * output.getHeight() * 4)
+                .order(ByteOrder.nativeOrder()).asIntBuffer();
         ColorRGBA color = new ColorRGBA(0, 0, 0, 1);
         // Model a 60 Hz producer. An uncapped empty scene can exhaust all
         // 100 iterations before even the first asynchronous transfer signals.
@@ -93,12 +100,21 @@ public final class ReadbackBenchmark extends SimpleApplication {
             long elapsed = System.nanoTime() - start;
             if (n > WARMUP) times[n - WARMUP - 1] = elapsed;
             if (complete) {
-                int id = mailbox.destination().get(0) & 255;
+                mailbox.publish();
+                mailbox.copyTo(pixels);
+                mailbox.release();
+                long total = System.nanoTime() - start;
+                int id = (pixels.get(0) >>> 16) & 255;
+                int expected = 0xff000000 | id << 16;
+                if (pixels.get(0) != expected || pixels.get(pixels.capacity() - 1) != expected) {
+                    throw new AssertionError("Corrupt frame " + id);
+                }
                 if (id <= last || id > n || (ring == null && id != n)) {
                     throw new AssertionError("Unexpected sequence " + id + " after " + last + " at " + n);
                 }
                 last = id;
                 if (n > WARMUP) {
+                    converted[delivered] = total;
                     age += n - id;
                     delivered++;
                 }
@@ -106,9 +122,12 @@ public final class ReadbackBenchmark extends SimpleApplication {
         }
         if (delivered == 0) throw new AssertionError("No completed frames");
         Arrays.sort(times);
-        System.out.printf("%dx%d %s p50 %.3f ms p95 %.3f ms delivered %d/%d mean age %.2f renders%n",
-                output.getWidth(), output.getHeight(), ring == null ? "sync" : "PBO",
-                times[49] / 1e6, times[94] / 1e6, delivered, SAMPLES, (double) age / delivered);
+        Arrays.sort(converted, 0, delivered);
+        System.out.printf("%dx%d %s p50 %.3f ms p95 %.3f ms with conversion %.3f/%.3f ms "
+                        + "delivered %d/%d mean age %.2f renders%n",
+                output.getWidth(), output.getHeight(), mode, times[49] / 1e6, times[94] / 1e6,
+                converted[(delivered - 1) / 2] / 1e6, converted[(95 * delivered - 1) / 100] / 1e6,
+                delivered, SAMPLES, (double) age / delivered);
     }
 
     @Override
