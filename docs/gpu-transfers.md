@@ -5,43 +5,122 @@
 | Path | Transfers and ownership |
 |---|---|
 | Synchronous viewport | GL readback into a direct buffer, one conversion pass into FX storage, then Prism upload on accelerated pipelines |
-| Fenced viewport | GL readback into a pixel pack buffer, a bulk copy after its fence signals, then the same conversion and upload |
+| Staged PBO viewport | GL readback into a pixel pack buffer, a bulk copy after its fence signals, then the same conversion and upload |
+| Mapped PBO viewport | FX converts from the completed mapping into its own storage. Accelerated Prism still uploads the pixels |
 | Shared GLX or EGL texture | jME attaches a Prism-owned texture to its framebuffer. Prism samples it in the compositor. No application pixel buffers |
 | Embedded JavaFX HUD | Quantum supplies pixels to a spare direct buffer. jME adopts the newest completed one and uploads it |
 
 ### Fenced readback
 
-Two pack buffers allow two outstanding reads. The render thread polls with
-zero timeout and consumes only the newest completed slot. A full ring or
-occupied FX mailbox applies backpressure before another read. Resize discards
-old GL resources and starts a fresh read. Pack row length, alignment, offsets
-and buffer binding are restored. The extra CPU copy allows GL unmapping and
-teardown on jME without invalidating memory in use on FX. Two pack buffers
-add about 63 MiB at 4K to the two CPU buffers. Mapping and submission can
-still stall on some drivers.
+Two pixel pack buffers (PBOs) can hold outstanding reads. jME polls their
+fences with zero timeout, selects the newest completed frame and stops
+submitting when the ring or JavaFX mailbox is full. Binding, row length,
+alignment and skip offsets are preserved. The two PBO modes differ in
+who can access a completed slot.
 
-The latency tradeoff depends on the driver. Run `./gradlew readbackBenchmark`
-and repeat with `-PdesktopGL`. The harness clears a single-sample RGBA8
-target with a new frame number each iteration. It caps the producer at 60 Hz,
-warms up for 20 iterations, then measures 100 calls including polling, mapping,
-copying and submission. The sequence in the pixels checks ordering and age.
-Time spent rendering, waiting for the next tick, updating FX and displaying
-the frame is excluded. Empty polls count in timings, so compare completions
-too. The CPU conversion benchmark in the README measures a separate stage.
+| Mode | Lifetime of a completed slot | Buffer storage at 4K |
+|---|---|---:|
+| Synchronous | jME reads into CPU memory, FX copies from it | 63.3 MiB |
+| Staged PBO | jME copies into CPU memory and immediately unmaps | 126.6 MiB |
+| Mapped PBO | FX converts from the mapping, then jME unmaps on its next opportunity | 94.9 MiB |
 
-One Linux Xvfb run with JDK 25, jME 3.10.0-stable and Mesa 25.0.7 software
-rendering gave these times in milliseconds. All synchronous samples completed
-in the same iteration. PBO results were one render old on average.
+The counts include the FX PixelBuffer, two PBOs when used, and one CPU
+staging image where needed. They exclude the framebuffer, driver allocations
+and Prism textures. Removing the staging copy saves 31.6 MiB of storage and
+avoids about 3.98 GB/s of logical CPU reads and writes at 3840×2160 at
+60 deliveries per second. Actual memory traffic depends on the driver.
 
-| Backend | Pixels | Sync p50 / p95 | PBO p50 / p95 | PBO completions |
-|---|---|---|---|---|
-| Desktop GL llvmpipe | 1920×1080 | 1.44 / 14.08 | 2.03 / 4.44 | 100/100 |
-| Desktop GL llvmpipe | 3840×2160 | 4.36 / 8.42 | 6.86 / 17.04 | 100/100 |
-| ANGLE over software Vulkan | 1920×1080 | 1.75 / 3.84 | 0.67 / 1.72 | 98/100 |
-| ANGLE over software Vulkan | 3840×2160 | 14.13 / 17.31 | 2.47 / 3.99 | 100/100 |
+With `PREFER_MAPPED_PBO`, the mapping is never the storage of a WritableImage.
+FX reads it synchronously during the existing Y flip, channel reorder and
+alpha premultiplication. Only jME issues GL calls. Detaching revokes pending
+access before deletion and can wait for an in-progress pixel conversion.
+It does not wait for an FX pulse. **Remove the processor with the GL context
+current before any shutdown, restart or context replacement.** Destroying
+the context first can invalidate native memory while FX reads it. Prefer
+staged readback for less predictable context lifetimes. Treat a failure
+reported on deferred unmap as a possible bad last frame. Further reads
+fall back to the synchronous path.
 
-Repeat on the target GPU under real scene load. Choose by frame age and
-tail latency. In particular, desktop GL was slower at 4K with the extra copy.
+`setTargetFrameRate` limits new submissions. Fence polling and FX delivery
+continue independently. A resize or newly shown view starts fresh. Hiding
+the view, an ancestor or its window discards pending work on the render
+thread. This saves transfers while the application continues rendering.
+Opacity, clipping and occlusion by another window are outside this check.
+
+### Live viewport benchmark
+
+Run `./gradlew viewportBenchmark` and repeat with `-PdesktopGL`. Use a display
+that fits a 3840×2160 stage at 1×. Add `-PviewportRate=30` to pace readbacks
+separately from the 60 Hz jME target. The
+[benchmark](../src/test/java/io/tlf/jme/jfx/injfx/processor/ViewportBenchmark.java)
+rotates 84 cubes with depth testing. A frame ID travels in the background
+color. At each JavaFX post-layout pulse, new IDs count toward throughput,
+and skipped IDs appear in the delivered/rendered counts. Age starts at the
+jME animation update and ends at that callback. This includes scheduling
+and prior GPU work. Composition and physical display latency come later.
+
+These are medians of three development runs per configuration on Linux
+Xvfb, JDK 25, jME 3.10.0-stable and JavaFX 25 with software Prism.
+Mesa 25.0.7 supplied desktop GL through llvmpipe and ANGLE through software
+Vulkan. Each run used 30 warmup deliveries and 100 measured updates per
+mode, in the order shown. Run 2 added a foreground pixel check. Run 3 also
+skipped redundant pixel-pack state writes. Each column is aggregated
+independently. Host load varied. Use the results to pick candidates for a test on your GPU.
+
+| Renderer | Size | Mode | Updates/s | Age p50 / p95 (ms) | Interval p95 (ms) |
+|---|---|---|---:|---:|---:|
+| ANGLE | 1080p | Sync | 36.1 | 20.1 / 32.1 | 35.9 |
+| ANGLE | 1080p | Staged | 53.1 | 28.4 / 51.3 | 32.6 |
+| ANGLE | 1080p | Mapped | 52.1 | 26.0 / 52.0 | 32.5 |
+| ANGLE | 4K | Sync | 12.4 | 67.3 / 84.5 | 104.7 |
+| ANGLE | 4K | Staged | 21.7 | 72.5 / 107.3 | 68.6 |
+| ANGLE | 4K | Mapped | 22.9 | 67.8 / 105.5 | 65.0 |
+| Desktop GL | 1080p | Sync | 42.7 | 14.6 / 25.3 | 34.5 |
+| Desktop GL | 1080p | Staged | 41.7 | 40.5 / 58.1 | 34.1 |
+| Desktop GL | 1080p | Mapped | 44.4 | 31.6 / 56.5 | 35.0 |
+| Desktop GL | 4K | Sync | 18.1 | 46.0 / 62.7 | 76.3 |
+| Desktop GL | 4K | Staged | 16.7 | 109.2 / 154.4 | 88.5 |
+| Desktop GL | 4K | Mapped | 15.6 | 113.7 / 174.9 | 98.8 |
+
+Synchronous readback delivered fresher frames on desktop GL. On ANGLE
+the PBOs often increased throughput, especially at 4K, but a slow mapping
+could erase that gain. In the three 4K ANGLE runs the mapped path ranged
+from 9.6 to 25.1 updates/s. Keep the synchronous default until a target
+machine shows an acceptable throughput and latency tradeoff.
+
+### Isolated readback and conversion
+
+Run `./gradlew readbackBenchmark` with and without `-PdesktopGL`. The
+[harness](../src/test/java/io/tlf/jme/jfx/injfx/processor/ReadbackBenchmark.java)
+clears an RGBA8 target with a sequence number at up to 60 Hz. It measures
+100 iterations after 20 warmups. The call column includes polling, mapping,
+staging where applicable and submission, including empty polls. The total
+columns time only completed calls through CPU conversion, executed serially
+on the render thread to expose slow mapped reads. No FX scheduling, scene
+rendering, upload or presentation is included. PBO calls generally return
+a frame from an earlier iteration. Values are medians of three runs.
+Completions show the observed range out of 100 iterations.
+
+| Renderer | Size | Mode | Call p50 (ms) | Total p50 / p95 (ms) | Completions |
+|---|---|---|---:|---:|---:|
+| ANGLE | 1080p | Sync | 2.19 | 4.09 / 6.86 | 100 |
+| ANGLE | 1080p | Staged | 0.85 | 3.58 / 7.10 | 100 |
+| ANGLE | 1080p | Mapped | 0.11 | 2.21 / 4.25 | 96–100 |
+| ANGLE | 4K | Sync | 27.74 | 39.68 / 57.64 | 100 |
+| ANGLE | 4K | Staged | 3.53 | 16.98 / 25.32 | 85–100 |
+| ANGLE | 4K | Mapped | 0.13 | 13.71 / 18.50 | 100 |
+| Desktop GL | 1080p | Sync | 1.80 | 3.79 / 6.83 | 100 |
+| Desktop GL | 1080p | Staged | 2.63 | 5.13 / 7.74 | 100 |
+| Desktop GL | 1080p | Mapped | 1.81 | 4.00 / 8.38 | 100 |
+| Desktop GL | 4K | Sync | 6.48 | 14.02 / 22.63 | 100 |
+| Desktop GL | 4K | Staged | 11.57 | 21.79 / 29.47 | 100 |
+| Desktop GL | 4K | Mapped | 7.19 | 16.71 / 30.79 | 100 |
+
+A separate BGRA experiment let the CPU copy opaque pixels by row.
+On this ANGLE driver it delivered only 50 of 100 samples at 4K and
+increased average age to about three renders. The implementation keeps
+RGBA readback. Benchmark alternate formats on the actual driver before
+assuming a cheaper CPU operation will improve the complete transfer.
 
 ## Direct Prism texture experiment
 

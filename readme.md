@@ -42,6 +42,13 @@ uses an offscreen jME application and a JavaFX stage.
   after changing the scene on the render thread. The initial frame and size
   changes refresh automatically. Requests coalesce. This saves readbacks
   while the jME update and render loops continue.
+- For a live preview, `transfer.setTargetFrameRate(30)` paces new captures
+  independently of the jME simulation. Use zero to remove the limit.
+  Initial frames and resizes bypass it. Pending PBOs keep draining.
+- Transfers stop when the view is detached, the image or an ancestor is
+  invisible, the window is hidden or the stage is iconified. Showing the
+  view requests fresh pixels even in on-demand mode. The last image stays
+  visible until the replacement arrives.
 - Resize by replacing the viewport output and resizing its camera in physical
   pixels on the jME thread. The next available frame sets the FX image size.
 - On shutdown, call `viewPort.removeProcessor(transfer)` on the jME thread
@@ -58,6 +65,15 @@ PixelBufferProcessor transfer = new PixelBufferProcessor(
         image, PixelBufferProcessor.Mode.CONTINUOUS,
         PixelBufferProcessor.Readback.PREFER_PBO);
 ```
+
+For a renderer whose lifetime you control, try
+`Readback.PREFER_MAPPED_PBO` in the same constructor. It removes one full
+CPU copy and saves 31.6 MiB per 4K viewport. JavaFX converts pixels directly
+from a completed mapping into its own PixelBuffer. **Remove the processor
+on the jME thread before any GL context restart or destruction**, including
+application shutdown. Otherwise JavaFX could read an invalid native pointer.
+The [sample's destroy method](src/test/java/io/tlf/jme/jfx/injfx/processor/ViewportSmoke.java)
+shows the shutdown order. Keep the staged path if you cannot guarantee this.
 
 Check `isUsingPbo()` on the render thread after initialization. The processor
 falls back to synchronous readback when the renderer lacks the required caps
@@ -80,10 +96,7 @@ listener copies the frame into a second direct buffer backing a WritableImage.
 It flips rows, reorders channels and premultiplies alpha during that pass.
 The two buffers use about 63 MiB at 4K, excluding renderer resources. A slow
 pulse can display an older pending frame. There is no queue of later frames.
-The processor skips detached views. Remove the processor to suspend a hidden
-view that remains in its scene.
-
-GPU readback is synchronous. Accelerated JavaFX can still upload the image.
+Accelerated JavaFX can still upload the image in all three PixelBuffer modes.
 Use `getReadbackCount()` to check how many frames reached the FX mailbox. The existing
 `ImageFrameTransfer`, Canvas and JavaFX-in-jME transfer paths are separate.
 
@@ -95,18 +108,26 @@ Use `getReadbackCount()` to check how many frames reached the FX mailbox. The ex
 ./gradlew viewportSmoke -PdesktopGL
 ./gradlew test viewportSmoke -PjmeVersion=3.9.0-stable
 ./gradlew viewportSmoke -Ppbo
+./gradlew viewportSmoke -PmappedPbo
 ./gradlew hudSmoke
 ./gradlew transferBenchmark
 ./gradlew readbackBenchmark
 ./gradlew readbackBenchmark -PdesktopGL
+./gradlew viewportBenchmark
+./gradlew viewportBenchmark -PdesktopGL
+./gradlew viewportBenchmark -PviewportRate=30
 ```
 
-The smoke test and benchmark require a display. On Linux CI use
+The smoke tests and benchmarks require a display. On Linux CI use
 `xvfb-run -a` before the command. ANGLE also needs a working Vulkan driver
 on Linux. The smoke test checks the image pixels, idle readback count,
-resizing and reattachment. It does not measure presentation latency.
+resizing, reattachment and visibility changes. For the live 4K benchmark
+use a display large enough for the stage, for example
+`xvfb-run -a -s "-screen 0 4096x2304x24" ./gradlew viewportBenchmark`.
+See the [benchmark results](docs/gpu-transfers.md#live-viewport-benchmark)
+for the throughput and frame age measurements.
 
-The benchmark uses opaque, prefilled buffers on the FX thread, a null
+`transferBenchmark` uses opaque, prefilled buffers on the FX thread, a null
 renderer and 30 warmup iterations. It alternates the order of the two paths
 for 100 timed samples. The baseline uses the existing ImageFrameTransfer in
 ALWAYS mode. The new path includes row inversion. Times exclude GPU work,
