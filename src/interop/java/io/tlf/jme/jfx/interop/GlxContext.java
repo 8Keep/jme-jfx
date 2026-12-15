@@ -1,30 +1,24 @@
 package io.tlf.jme.jfx.interop;
 
 import org.lwjgl.PointerBuffer;
-import org.lwjgl.opengl.GL;
-import org.lwjgl.opengl.GLCapabilities;
 import org.lwjgl.system.linux.X11;
 
 import static org.lwjgl.opengl.GLX13.*;
-import static org.lwjgl.opengl.GL32C.*;
 
 /**
  * A sibling GLX context keeps jME state out of Prism's state cache. All calls
  * are confined to the Prism renderer thread. The two command streams exchange
  * GPU-side fences. No glFinish or client wait is needed.
  */
-final class GlxContext implements AutoCloseable {
+final class GlxContext extends SharedGlContext {
     private final long display = glXGetCurrentDisplay();
     private final long prism = glXGetCurrentContext();
     private final long drawable;
     private final long context;
-    private final GLCapabilities prismCaps;
-    private GLCapabilities jmeCaps;
+    private long original, draw, read;
 
     GlxContext() {
         if (display == 0 || prism == 0) throw new IllegalStateException("No current Prism GLX context");
-        prismCaps = GL.createCapabilities();
-        if (!prismCaps.OpenGL32) throw new IllegalStateException("Requires desktop GL 3.2");
         int[] attrs = {GLX_DRAWABLE_TYPE, GLX_PBUFFER_BIT, GLX_RENDER_TYPE, GLX_RGBA_BIT, 0};
         PointerBuffer configs = glXChooseFBConfig(display, X11.XDefaultScreen(display), attrs);
         if (configs == null || !configs.hasRemaining()) throw new IllegalStateException("No GLX pbuffer config");
@@ -42,67 +36,34 @@ final class GlxContext implements AutoCloseable {
         }
     }
 
-    private static long signal() {
-        long fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        if (fence == 0) throw new IllegalStateException("Could not create GL sync");
-        glFlush();
-        return fence;
+    @Override void capture(boolean teardown) {
+        original = glXGetCurrentContext();
+        if (teardown && original == 0) {
+            draw = read = 0;
+            return;
+        }
+        if (original != prism || glXGetCurrentDisplay() != display) {
+            throw new IllegalStateException("Prism GLX context changed");
+        }
+        draw = glXGetCurrentDrawable();
+        read = glXGetCurrentReadDrawable();
     }
 
-    private static void await(long fence) {
-        glWaitSync(fence, 0, GL_TIMEOUT_IGNORED);
-        glDeleteSync(fence);
-    }
-
-    void produce(Runnable draw) {
-        if (glXGetCurrentContext() != prism) throw new IllegalStateException("Prism context changed");
-        GL.setCapabilities(prismCaps);
-        long previousDraw = glXGetCurrentDrawable();
-        long previousRead = glXGetCurrentReadDrawable();
-        long available = signal();
+    @Override void activate() {
         if (!glXMakeContextCurrent(display, drawable, drawable, context)) {
-            glDeleteSync(available);
-            throw new IllegalStateException("Could not activate jME context");
-        }
-        long ready = 0;
-        try {
-            if (jmeCaps == null) jmeCaps = GL.createCapabilities();
-            else GL.setCapabilities(jmeCaps);
-            await(available);
-            draw.run();
-            ready = signal();
-        } finally {
-            restore(previousDraw, previousRead, prism);
-            if (ready != 0) await(ready);
+            throw new IllegalStateException("Could not activate jME GLX context");
         }
     }
 
-    private void restore(long draw, long read, long original) {
+    @Override boolean restore() {
         if (!glXMakeContextCurrent(display, draw, read, original)) {
             throw new IllegalStateException("Cannot restore Prism GLX context");
         }
-        GL.setCapabilities(original == prism ? prismCaps : null);
+        return original != 0;
     }
 
-    void cleanup(Runnable cleanup) {
-        long original = glXGetCurrentContext();
-        long draw = glXGetCurrentDrawable();
-        long read = glXGetCurrentReadDrawable();
-        if (!glXMakeContextCurrent(display, drawable, drawable, context)) {
-            throw new IllegalStateException("Cannot activate context for cleanup");
-        }
-        try {
-            GL.setCapabilities(jmeCaps);
-            cleanup.run();
-        } finally {
-            restore(draw, read, original);
-        }
-    }
-
-    @Override
-    public void close() {
+    @Override void destroy() {
         glXDestroyContext(display, context);
         glXDestroyPbuffer(display, drawable);
-        GL.setCapabilities(null);
     }
 }

@@ -1,5 +1,6 @@
 package com.sun.prism.es2;
 
+import com.sun.glass.ui.Application;
 import com.sun.javafx.scene.DirtyBits;
 import com.sun.javafx.scene.NodeHelper;
 import com.sun.javafx.scene.shape.RectangleHelper;
@@ -18,12 +19,13 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * Experimental javafx.graphics patch for OpenJFX 25. Prism owns the texture.
+ * Experimental javafx.graphics patch for OpenJFX ES2. Prism owns the texture.
  * A producer borrows it on the render thread and must order writes against
  * previous and subsequent sampling before returning. No JavaFX calls there.
  */
 public final class SharedTextureView extends Rectangle {
     public interface Producer {
+        /** Width and height are the physical dimensions of the borrowed texture. */
         void render(int texture, int width, int height, long generation);
         void dispose();
     }
@@ -54,6 +56,12 @@ public final class SharedTextureView extends Rectangle {
         Helper.install(this);
     }
 
+    /** Query the actual Prism selection. GTK environment overrides may have been ignored. */
+    public static boolean usesWaylandEgl() {
+        var details = Application.getDeviceDetails();
+        return details != null && Boolean.TRUE.equals(details.get("WaylandEGL"));
+    }
+
     /** Invalidate on FX. Multiple invalidations may be coalesced into one pulse. */
     public void requestFrame() {
         if (!Platform.isFxApplicationThread()) throw new IllegalStateException("Requires FX thread");
@@ -72,7 +80,7 @@ public final class SharedTextureView extends Rectangle {
         private final Producer producer;
         private ES2RTTexture target;
         private ResourceFactory factory;
-        private int width, height;
+        private int viewWidth, viewHeight;
         private long generation;
         private boolean dirty;
 
@@ -81,8 +89,8 @@ public final class SharedTextureView extends Rectangle {
         }
 
         void update(int width, int height) {
-            this.width = width;
-            this.height = height;
+            viewWidth = width;
+            viewHeight = height;
             dirty = true;
             visualsChanged();
         }
@@ -91,8 +99,11 @@ public final class SharedTextureView extends Rectangle {
 
         @Override
         protected void renderContent(Graphics g) {
-            if (disposed.isDone() || width < 1 || height < 1) return;
+            if (disposed.isDone() || viewWidth < 1 || viewHeight < 1) return;
             if (!(g instanceof ES2Graphics)) throw new IllegalStateException("Requires Prism ES2");
+            // Render in device pixels, but leave layout and transforms to FX.
+            int width = (int) Math.ceil(viewWidth * g.getPixelScaleFactorX());
+            int height = (int) Math.ceil(viewHeight * g.getPixelScaleFactorY());
             if (target != null) {
                 target.lock();
                 if (target.isSurfaceLost() || factory != g.getResourceFactory()
@@ -126,7 +137,7 @@ public final class SharedTextureView extends Rectangle {
                     if (bound != target.getNativeSourceHandle()) gl.setBoundTexture(bound);
                     dirty = false;
                 }
-                g.drawTexture(target, 0, 0, width, height, 0, height, width, 0);
+                g.drawTexture(target, 0, 0, viewWidth, viewHeight, 0, height, width, 0);
             } finally {
                 target.unlock();
             }

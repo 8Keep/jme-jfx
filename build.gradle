@@ -111,34 +111,74 @@ tasks.register("hudSmoke", JavaExec) {
     systemProperty "desktopGL", providers.gradleProperty("desktopGL").isPresent()
 }
 
-// Experimental only. Neither Prism internals nor the GLX adapter enter the library jar.
+// Experimental only. Compile the patch against the same JavaFX build we run.
+// Keep the normal library and publication on their declared JavaFX dependencies.
+def interopFxLib = providers.gradleProperty("interopFxLib").orNull
+def isFxJar = { file -> file.name.startsWith("javafx-") }
+def fxModules = interopFxLib == null ? sourceSets.main.runtimeClasspath.filter(isFxJar)
+        : files("${interopFxLib}/javafx.base.jar", "${interopFxLib}/javafx.graphics.jar")
+def interopClasspath = interopFxLib == null ? sourceSets.main.compileClasspath
+        : (sourceSets.main.compileClasspath - sourceSets.main.compileClasspath.filter(isFxJar)) + fxModules
+
 sourceSets {
     openjfx {
-        compileClasspath += sourceSets.main.compileClasspath
+        compileClasspath += interopClasspath
     }
     interop {
-        compileClasspath += sourceSets.openjfx.output + sourceSets.main.compileClasspath
+        compileClasspath += sourceSets.openjfx.output + interopClasspath
         runtimeClasspath += sourceSets.main.runtimeClasspath
     }
+}
+if (jmeVer.startsWith("3.9.")) {
+    // jME 3.9 uses LWJGL 3.3.6 and does not pull in its EGL bindings.
+    dependencies.add("interopImplementation", "org.lwjgl:lwjgl-egl:3.3.6")
 }
 tasks.register("prismPatch", Jar) {
     from sourceSets.openjfx.output
     archiveClassifier = "prism-patch"
 }
 tasks.register("glxAdapter", Jar) {
+    description = "Package the GLX and EGL adapters under the original GLX classifier."
     from sourceSets.interop.output
     exclude "**/SharedTextureSmoke*.class"
     archiveClassifier = "glx-adapter"
 }
 tasks.register("sharedTextureSmoke", JavaExec) {
     group = "verification"
-    description = "Exercise the experimental OpenJFX 25 patch with GLX texture sharing."
+    description = "Exercise the experimental OpenJFX ES2 patch with GLX or Wayland EGL."
     dependsOn tasks.named("prismPatch")
-    def fx = sourceSets.main.runtimeClasspath.filter { it.name.startsWith("javafx-") }
-    classpath = sourceSets.interop.runtimeClasspath - fx
+    classpath = sourceSets.interop.runtimeClasspath - sourceSets.main.runtimeClasspath.filter(isFxJar)
+    if (interopFxLib != null) {
+        systemProperty "java.library.path", file(interopFxLib).absolutePath
+    }
+    def wayland = providers.gradleProperty("wayland").isPresent()
+    def zink = providers.gradleProperty("zink").isPresent()
+    def eglTrace = providers.gradleProperty("eglTrace").orNull
+    if (eglTrace != null) {
+        // LD_PRELOAD alone misses functions LWJGL resolves by library handle.
+        systemProperty "org.lwjgl.opengl.libname", eglTrace
+        systemProperty "org.lwjgl.egl.libname", eglTrace
+    }
+    systemProperty "shared.requireEgl", wayland
+    systemProperty "shared.stress", providers.gradleProperty("sharedStress").isPresent()
+    systemProperty "prism.es2.requireZink", zink
+    // JavaExec snapshots the environment on first mutation. Wait until
+    // execution so the configuration cache never retains an old socket.
+    doFirst {
+        if (wayland) {
+            environment "GDK_BACKEND", "wayland"
+        }
+        if (zink) {
+            environment "GALLIUM_DRIVER", "zink"
+            environment "MESA_LOADER_DRIVER_OVERRIDE", "zink"
+        }
+        if (eglTrace != null) {
+            environment "LD_PRELOAD", eglTrace
+        }
+    }
     mainClass = "io.tlf.jme.jfx.interop.SharedTextureSmoke"
     timeout = Duration.ofSeconds(45)
-    jvmArgs "--module-path", fx.asPath, "--add-modules", "javafx.graphics",
+    jvmArgs "--module-path", fxModules.asPath, "--add-modules", "javafx.graphics",
             "--patch-module", "javafx.graphics=" + tasks.named("prismPatch").get().archiveFile.get().asFile,
             "--add-exports", "javafx.graphics/com.sun.prism.es2=ALL-UNNAMED",
             "--enable-native-access=ALL-UNNAMED,javafx.graphics", "-Dprism.order=es2", "-Dprism.forceGPU=true"
