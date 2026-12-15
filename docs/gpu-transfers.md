@@ -6,7 +6,7 @@
 |---|---|
 | Synchronous viewport | GL readback into a direct buffer, one conversion pass into FX storage, then Prism upload on accelerated pipelines |
 | Fenced viewport | GL readback into a pixel pack buffer, a bulk copy after its fence signals, then the same conversion and upload |
-| GLX experiment | jME attaches a Prism-owned texture to its framebuffer. Prism samples it in the compositor. No application pixel buffers |
+| Shared GLX or EGL texture | jME attaches a Prism-owned texture to its framebuffer. Prism samples it in the compositor. No application pixel buffers |
 | Embedded JavaFX HUD | Quantum supplies pixels to a spare direct buffer. jME adopts the newest completed one and uploads it |
 
 ### Fenced readback
@@ -45,52 +45,128 @@ tail latency. In particular, desktop GL was slower at 4K with the extra copy.
 
 ## Direct Prism texture experiment
 
-Run `./gradlew sharedTextureSmoke glxAdapter` on Linux X11 with desktop
-OpenGL 3.2+ and JavaFX 25. For software testing, prefix with `xvfb-run -a`.
-The test forces Prism ES2 and bypasses its hardware qualification for Mesa.
-The separate `prismPatch` and `glxAdapter` tasks create classifier jars in
-`build/libs`. The normal library and publication exclude both. No installed
-JDK or OpenJFX files are changed.
+Use this path when JavaFX owns the window and the application can dedicate a
+jME renderer to each view. Prism allocates the texture, jME attaches the same
+GL name to a framebuffer, and Prism samples it when compositing the node.
+A final scene draw and presentation still take place.
 
-The [OpenJFX addition](../src/openjfx/java/com/sun/prism/es2/SharedTextureView.java)
-is compiled into a patch for the named javafx.graphics module. It borrows
-Rectangle's geometry and uses a custom render peer. It owns the render target,
-flushes queued geometry before lending the texture and rebinds after the
-producer's fence. The [GLX adapter](../src/interop/java/io/tlf/jme/jfx/interop/SharedJmeRenderer.java)
-creates a separate jME renderer in a sibling context. A borrowed texture ID
-skips allocation by jME. Both commands run on the Prism thread, with GPU
-waits in both directions. Simulation or blocking work here will delay all FX
-rendering. Pass immutable state to this renderer. Do not attach a live scene
-graph from another jME thread.
+### Run it
 
-For a standalone experiment put the adapter, jME and LWJGL on the classpath.
-Use these VM options with the matching JavaFX SDK and patch paths.
+Use Linux, JDK 25, jME 3.10.0-stable (the default) and desktop OpenGL 3.2+.
+On X11, the following command uses the project's JavaFX 25 dependencies.
+For software testing, prefix it with `xvfb-run -a`.
 
 ```sh
---module-path "$PATH_TO_FX" --add-modules javafx.graphics \
+./gradlew sharedTextureSmoke glxAdapter
+```
+
+For native Wayland, use a Wayland-enabled OpenJFX 28 SDK. The
+[Wayland branch](https://github.com/8Keep/jfx/tree/series/wayland) supports
+desktop GL. The [renderer lab](https://github.com/8Keep/jfx/tree/series/renderer-lab)
+also supports the Mesa Zink check. Build either fork with
+`bash gradlew -PCOMPILE_WAYLAND=true sdk` in its checkout, following the
+[GTK and EGL prerequisites](https://github.com/8Keep/jfx/tree/series/renderer-lab/apps/toys/Wayland).
+Then run these commands in jme-jfx on a Wayland desktop.
+
+```sh
+FX_LIB=/absolute/path/to/jfx/build/sdk/lib
+env -u DISPLAY ./gradlew -PinteropFxLib="$FX_LIB" -Pwayland sharedTextureSmoke glxAdapter
+env -u DISPLAY ./gradlew -PinteropFxLib="$FX_LIB" -Pwayland -Pzink sharedTextureSmoke
+```
+
+The first command requires Glass to select Wayland EGL. The second also
+requires jME to report Zink. Mesa translates GL to Vulkan and needs a working
+Vulkan driver. Both use Prism ES2. Add `-PsharedStress` to request 180 extra
+frames with repeated invalidations and size changes. The smoke task forces
+ES2 and bypasses Prism's GPU qualification for software testing.
+
+`-PinteropFxLib` selects the module jars and native libraries for the experiment
+only. `prismPatch` and `glxAdapter` write two classifier jars into `build/libs`.
+The historical `glx-adapter` classifier contains both backends. Compile the
+patch against the same JavaFX version used at runtime. The standard library
+and publication exclude both jars. No JDK or SDK files are modified.
+
+### Embed a scene
+
+Create the [view](../src/openjfx/java/com/sun/prism/es2/SharedTextureView.java)
+on the FX thread. The [renderer](../src/interop/java/io/tlf/jme/jfx/interop/SharedJmeRenderer.java)
+owns a dedicated jME ViewPort. The callback runs on the Prism render thread
+before jME updates the spatials and renders the view.
+
+```java
+var renderer = new SharedJmeRenderer((view, seconds) -> {
+    if (view.getScenes().isEmpty()) {
+        view.attachScene(model);  // Give this renderer exclusive access.
+    }
+    view.getCamera().setLocation(cameraPosition.get()); // Immutable snapshot
+});
+var surface = new SharedTextureView(800, 450, renderer);
+root.getChildren().add(surface);
+```
+
+Call `surface.requestFrame()` on FX after publishing fresh state. Requests
+coalesce within a pulse. Keep simulation, asset loading and blocking work off
+the Prism thread. Keep the rectangle origin at zero, use whole logical units
+and produce opaque or premultiplied color. A 160×90 view on a 2× target gives
+the jME camera a 320×180 texture. A new texture generation replaces the jME
+framebuffer when the size or render scale changes.
+
+Remove the node on FX, then call `surface.disposeAsync()`. Wait for completion
+before exiting JavaFX. Never block the FX thread on this future. The
+[example](../src/interop/java/io/tlf/jme/jfx/interop/SharedTextureSmoke.java)
+shows two independently disposable views and shutdown.
+
+Put the adapter, jME and LWJGL (including OpenGL and the EGL binding for
+Wayland) on the classpath. Use the following VM options with a matching SDK.
+
+```sh
+--module-path "$FX_LIB" --add-modules javafx.graphics \
 --patch-module javafx.graphics="$PRISM_PATCH_JAR" \
 --add-exports javafx.graphics/com.sun.prism.es2=ALL-UNNAMED \
 --enable-native-access=ALL-UNNAMED,javafx.graphics -Dprism.order=es2
 ```
 
-The [example](../src/interop/java/io/tlf/jme/jfx/interop/SharedTextureSmoke.java)
-constructs a SharedTextureView on FX, updates a jME ViewPort in the renderer
-callback, checks an asymmetric yellow quad over three different backgrounds,
-resizes, removes the node and awaits disposal before toolkit shutdown.
-Call `requestFrame()` on FX to invalidate the node. Keep width and height in
-whole pixels and the rectangle origin at zero. Use opaque or premultiplied
-output. Keep resources local to a single node, display and GL context.
+Set `GDK_BACKEND=wayland` in the application environment for native Wayland.
 
-An apitrace capture of the example, tracing both Prism and LWJGL, showed
-Prism and jME attaching texture 2 in shared GLX contexts. The three geometry
-draws were bracketed by six fence/wait pairs. The three glReadPixels calls
-were the test snapshots. No glTexSubImage2D, framebuffer blit or texture-copy
-call occurred, and glTexImage2D allocations had null data. These observations
-describe GL API calls. They cannot exclude internal driver copies.
+### Check displayed pixels and transfers
 
-This prototype depends on private JavaFX 25 APIs, a working GLX share group,
-and unpadded Prism textures. It does not import an existing SDL or ANGLE
-context, recover a replaced GLX context, or support D3D, Metal or Wayland
-native surfaces. Select the stock PixelBuffer processor for those cases.
-The HUD optimization is independent and still uses JavaFX embedded-scene
-internals. It does not export a JavaFX GPU target to jME.
+The Linux test needs Python 3, Pillow and Weston with its headless backend,
+Pixman, kiosk shell and weston-screenshooter. It starts a private compositor
+with Wayland capture enabled, unsets DISPLAY and checks the displayed colors,
+orientation marker, view boundaries and jME camera dimensions. Five phases
+cover two views, updates, resize, hide/show and removal. In this mode the
+application takes no JavaFX snapshots. The optional trace check requires
+apitrace on PATH and its EGL wrapper.
+
+```sh
+python3 scripts/verify-wayland.py "$FX_LIB"
+python3 scripts/verify-wayland.py --scale 2 --zink "$FX_LIB"
+python3 scripts/verify-wayland.py --scale 2 --egltrace /path/to/egltrace.so "$FX_LIB" -PsharedStress
+```
+
+The wrapper intercepts both Prism and LWJGL. On OpenJFX 28
+[`97fa71ff5`](https://github.com/8Keep/jfx/commit/97fa71ff51d63b432c92e60b6e98d0f135a86377)
+and Mesa 25.0.7 software rendering, all five phases passed at 1× and 2× on
+both desktop GL and Zink. A regular trace showed five jME geometry draws
+and 12 GPU waits, including the second view's clear. The 2× desktop GL stress
+trace showed 185 geometry draws and 372 waits. All fences were deleted and
+all four EGL contexts were destroyed. The traces showed no pixel readback,
+texture upload, framebuffer blit, texture copy, `glFinish` or client wait.
+These are application GL calls. Driver-internal copies and hardware frame
+times require separate measurements.
+
+### Ownership and limits
+
+The [EGL adapter](../src/interop/java/io/tlf/jme/jfx/interop/EglContext.java)
+borrows Prism's display and configuration for a surfaceless desktop GL
+context. Glass retains ownership of the connection and windows. GLX uses a
+1×1 pbuffer. Both [synchronize](../src/interop/java/io/tlf/jme/jfx/interop/SharedGlContext.java)
+with a flushed GPU fence in each direction, restore Prism's draw and read
+surfaces and isolate GL state. Prism rebinds the texture after the wait.
+Only Prism may delete the color texture.
+
+The prototype uses private JavaFX APIs and requires unpadded textures and
+a stable share group. It cannot import a running SDL or ANGLE renderer or
+recover from replacement of Prism's context. For those cases, D3D, Metal
+or an unsupported EGL driver, select the stock PixelBuffer processor.
+The reverse JavaFX HUD path still uses embedded-scene pixels and a jME upload.

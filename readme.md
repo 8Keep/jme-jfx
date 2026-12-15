@@ -65,10 +65,12 @@ or a buffer/fence operation fails. Keep processing the viewport until any
 on-demand read has completed. A stopped render loop cannot poll its fences.
 Remove the processor with the GL context current before destroying it.
 
-The [GPU transfer notes](docs/gpu-transfers.md) cover the memory and latency
-tradeoffs, measured readback times, and an **experimental Linux GLX path**
-that renders jME directly into a JavaFX texture. The latter needs a separate
-OpenJFX 25 module patch. Neither standard viewport mode needs the patch.
+The [GPU transfer notes](docs/gpu-transfers.md) cover memory, latency and
+measured readback times. For a JavaFX-hosted scene on Linux, the
+[experimental shared texture](docs/gpu-transfers.md#direct-prism-texture-experiment)
+lets jME render directly into a Prism texture on X11/GLX or Wayland/EGL.
+It needs a separate module patch and a matching OpenJFX build. The stock
+PixelBuffer modes work without the patch.
 
 ## Transfer costs
 
