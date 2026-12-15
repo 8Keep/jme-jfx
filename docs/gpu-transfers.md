@@ -139,12 +139,11 @@ For software testing, prefix it with `xvfb-run -a`.
 ./gradlew sharedTextureSmoke glxAdapter
 ```
 
-For native Wayland, use a Wayland-enabled OpenJFX 28 SDK. The
-[Wayland branch](https://github.com/8Keep/jfx/tree/series/wayland) supports
-desktop GL. The [renderer lab](https://github.com/8Keep/jfx/tree/series/renderer-lab)
-also supports the Mesa Zink check. Build either fork with
-`bash gradlew -PCOMPILE_WAYLAND=true sdk` in its checkout, following the
-[GTK and EGL prerequisites](https://github.com/8Keep/jfx/tree/series/renderer-lab/apps/toys/Wayland).
+For native Wayland, build the OpenJFX 28 SDK from
+[8Keep/jfx on master](https://github.com/8Keep/jfx/tree/master).
+It supports desktop GL and the optional Mesa Zink check.
+Follow the [GTK and EGL prerequisites](https://github.com/8Keep/jfx/tree/master/apps/toys/Wayland)
+and run `bash gradlew -PCOMPILE_WAYLAND=true sdk` in that checkout.
 Then run these commands in jme-jfx on a Wayland desktop.
 
 ```sh
