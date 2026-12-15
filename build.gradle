@@ -112,10 +112,28 @@ tasks.register("hudSmoke", JavaExec) {
     systemProperty "desktopGL", providers.gradleProperty("desktopGL").isPresent()
 }
 
-// Experimental only. Compile the patch against the same JavaFX build we run.
-// Keep the normal library and publication on their declared JavaFX dependencies.
 def interopFxLib = providers.gradleProperty("interopFxLib").orNull
 def isFxJar = { file -> file.name.startsWith("javafx-") }
+
+// The two smoke tests can exercise a local SDK without changing publication
+// dependencies or requiring the experimental shared-texture module patch.
+["hudSmoke", "viewportSmoke"].each { taskName ->
+    tasks.named(taskName, JavaExec) {
+        if (interopFxLib != null) {
+            def sdk = file(interopFxLib)
+            classpath = sourceSets.test.runtimeClasspath.filter { !isFxJar(it) } +
+                    files(new File(sdk, "javafx.base.jar"), new File(sdk, "javafx.graphics.jar"),
+                            new File(sdk, "javafx.controls.jar"))
+            systemProperty "java.library.path", sdk.absolutePath
+            systemProperty "prism.verbose", true
+        }
+        def pipeline = providers.gradleProperty("prismOrder").orNull
+        if (pipeline != null) systemProperty "prism.order", pipeline
+    }
+}
+
+// Experimental only. Compile the patch against the same JavaFX build we run.
+// Keep the normal library and publication on their declared JavaFX dependencies.
 def fxModules = interopFxLib == null ? sourceSets.main.runtimeClasspath.filter(isFxJar)
         : files("${interopFxLib}/javafx.base.jar", "${interopFxLib}/javafx.graphics.jar")
 def interopClasspath = interopFxLib == null ? sourceSets.main.compileClasspath

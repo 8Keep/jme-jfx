@@ -122,6 +122,36 @@ increased average age to about three renders. The implementation keeps
 RGBA readback. Benchmark alternate formats on the actual driver before
 assuming a cheaper CPU operation will improve the complete transfer.
 
+## Embedded JavaFX HUD
+
+When JavaFX renders a HUD inside jME, the host requests pixels from
+`EmbeddedScene` during the repaint callback. On stock JavaFX, software Prism
+first stages the rendered array in a direct buffer. The host then copies
+the frame into the next jME texture buffer.
+
+The [OpenJFX fork](https://github.com/8Keep/jfx/commit/af1cd4b612669385c17c646f2bad15ad2ec35d01)
+lets the embedded host copy from the current packed software surface while
+holding the render lock. That saves one full-frame staging copy and one
+direct buffer, about 7.9 MiB at 1080p or 31.6 MiB at 4K. jME still owns
+its destination buffer and uploads it to the GPU. Hardware readback and
+asynchronous window presentation use their existing paths.
+
+Use JDK 25 with a matching OpenJFX 28 build of the fork. From the jme-jfx
+checkout, compare the stock runtime and the local SDK on a desktop with
+OpenGL. The HUD smoke test checks the resulting jME pixels and hit tests.
+The viewport test checks the opposite direction.
+
+```sh
+FX_LIB=/absolute/path/to/jfx/build/sdk/lib
+./gradlew -PdesktopGL -PmappedPbo -PprismOrder=sw hudSmoke viewportSmoke
+./gradlew -PdesktopGL -PmappedPbo -PprismOrder=sw -PinteropFxLib="$FX_LIB" hudSmoke viewportSmoke
+```
+
+The smoke tasks use the SDK's base, graphics and controls jars and its
+native library directory. Omit `-PprismOrder` to use automatic pipeline
+selection. No shared-texture patch is needed for these tests. The library
+keeps its usual JavaFX dependencies.
+
 ## Direct Prism texture experiment
 
 Use this path when JavaFX owns the window and the application can dedicate a
@@ -158,8 +188,7 @@ Vulkan driver. Both use Prism ES2. Add `-PsharedStress` to request 180 extra
 frames with repeated invalidations and size changes. The smoke task forces
 ES2 and bypasses Prism's GPU qualification for software testing.
 
-`-PinteropFxLib` selects the module jars and native libraries for the experiment
-only. `prismPatch` and `glxAdapter` write two classifier jars into `build/libs`.
+For this experiment, `-PinteropFxLib` selects the module jars and native libraries. `prismPatch` and `glxAdapter` write two classifier jars into `build/libs`.
 The historical `glx-adapter` classifier contains both backends. Compile the
 patch against the same JavaFX version used at runtime. The standard library
 and publication exclude both jars. No JDK or SDK files are modified.
